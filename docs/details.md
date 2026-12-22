@@ -42,11 +42,24 @@ The part of the CPU bar over your cap turns red, water rises as memory fills, an
 
 If a job started with `aheno run` is paused, the agent sees `aheno: paused to protect this Mac` and is told not to kill or restart it. A paused job that was started any other way gets no message.
 
-`aheno setup` can add the rules to the instruction files of Claude Code, Codex, Gemini CLI and OpenCode. It shows you which files first. `aheno help agents` prints them.
+`aheno setup` can add the rules to the instruction files of Gemini CLI and OpenCode. It always shows you which files it will change. `aheno help agents` prints them.
 
 **You decide what runs in the background.** `aheno setup` and `aheno install` refuse to run without a terminal, which is how agents normally run commands. An agent can recommend them, but you turn them on. This prevents accidents; it is not a security barrier.
 
 ## Taking turns
+
+`aheno setup` adds a hook to Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`). The agent then runs `aheno hook` before each shell command:
+
+- Light commands go straight through.
+- Builds, tests, linters, type checks and training scripts wait until there is room. The command itself is never changed, and your permission rules still apply.
+- Waiting does not use up the command's own time limit, and the agent is told why it waited.
+- After 5 minutes the command starts anyway. If the hook ever fails, the command also just runs.
+
+A calm Mac runs one heavy job per 8 GB of memory or per 4 cores, whichever is more. A strained one runs one per 8 GB. Waiting commands show up in `aheno top`.
+
+Codex asks you to approve the hook once, with `/hooks`. Heavy commands are recognized by name, so an unusual build script is not held back at the start. The guard can still slow or pause it.
+
+Waiting makes the whole batch take longer. `scripts/compare.py` measures both sides with four small real jobs.
 
 By default `aheno run` allows one heavy job at a time for every 8 GB of memory. Change it with `--slots`.
 
@@ -87,4 +100,4 @@ To watch the real guard hold back three small real jobs, and nothing else, for a
 cargo build --release && scripts/live.py
 ```
 
-`src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/queue.rs` handles turns, `src/check.rs` answers agents, `src/setup.rs` asks you what to turn on, and `src/mac.rs` talks to macOS.
+`src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/balance.rs` makes agents' heavy commands wait for room, `src/connect.rs` connects it to agents, `src/queue.rs` handles `aheno run`, `src/check.rs` answers agents, `src/setup.rs` asks you what to turn on, and `src/mac.rs` talks to macOS.

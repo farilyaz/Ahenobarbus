@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [profile.release]
 opt-level = "s"

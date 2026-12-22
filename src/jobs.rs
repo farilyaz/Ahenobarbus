@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 pub type Table = HashMap<i32, Proc>;
 
 const AGENTS: &[&str] = &["claude", "codex", "cursor-agent", "gemini", "opencode", "aider", "goose", "amp"];
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash"];
+pub const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash"];
 /// Programs that only start the real work, so we look through them.
 const LAUNCHERS: &[&str] =
     &["env", "timeout", "gtimeout", "nice", "time", "xargs", "npm", "npx", "pnpm", "yarn", "uv", "uvx", "poetry", "disclaimer"];

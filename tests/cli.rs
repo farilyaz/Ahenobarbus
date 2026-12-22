@@ -306,3 +306,55 @@ fn only_a_person_can_turn_protection_on() {
     assert!(!dir.join("Library").exists() && !dir.join(".claude/CLAUDE.md").exists(), "nothing may change");
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// A pretend agent: our own program, renamed. It runs `script` like an agent would,
+/// without queueing itself.
+fn agent(dir: &std::path::Path, name: &str, script: &str) -> std::process::Child {
+    let bin = dir.join("claude");
+    if !bin.exists() {
+        fs::copy(BIN, &bin).unwrap();
+    }
+    let file = dir.join(format!("{name}.sh"));
+    fs::write(&file, format!("unset AHENO_JOB\n{script}\n")).unwrap();
+    let mut c = Command::new(&bin);
+    c.args(["run", "--slots", "9", "sh"]).arg(file).env("AHENO_HOME", dir).env("AHENO_TEST_AGENTS", dir).env("AHENO_JOB", "1");
+    c.env("AHENO_TEST_VITALS", dir.join("vitals")).stdout(Stdio::null()).spawn().unwrap()
+}
+
+#[test]
+fn heavy_commands_of_different_agents_wait_for_each_other() {
+    let dir = fs::canonicalize(temp("hook")).unwrap();
+    // Strained, so there is room for one job.
+    fs::write(dir.join("vitals"), HOT).unwrap();
+    let ask = |command: &str| {
+        format!(r#"echo '{{"tool_name":"Bash","tool_input":{{"command":"{command}"}}}}' | '{BIN}' hook --slots 1 --max-wait 20"#)
+    };
+    // `make` is a function here, so nothing is really built.
+    let make = |n: u32| format!("sh -c 'make() {{ date +%s.start.{n} >> log; sleep 1; date +%s.end.{n} >> log; }}; make'");
+    let go = |n: u32| format!("cd '{}'\n{} > said{n}\n{}", dir.display(), ask("make"), make(n));
+    let mut all: Vec<_> = (1..=3).map(|n| agent(&dir, &format!("a{n}"), &go(n))).collect();
+    let waiting = || fs::read_dir(dir.join("waiting")).map_or(0, |d| d.count());
+    wait_for("two commands to wait", || waiting() == 2);
+    // A light command goes straight through, even now.
+    let t = Instant::now();
+    assert!(agent(&dir, "light", &ask("git status")).wait().unwrap().success());
+    assert!(t.elapsed() < Duration::from_secs(1));
+    all.iter_mut().for_each(|a| assert!(a.wait().unwrap().success()));
+    let log = fs::read_to_string(dir.join("log")).unwrap();
+    let kinds: Vec<&str> = log.lines().map(|l| l.split('.').nth(1).unwrap()).collect();
+    assert_eq!(kinds, ["start", "end", "start", "end", "start", "end"], "{log}");
+    let told =
+        (1..=3).filter(|n| fs::read_to_string(dir.join(format!("said{n}"))).unwrap().contains("additionalContext")).count();
+    assert_eq!((told, waiting()), (2, 0));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_broken_hook_message_never_stops_a_command() {
+    let dir = temp("odd");
+    for text in ["", "{", "[]", r#"{"tool_name":"Bash"}"#, r#"{"tool_name":"Edit","tool_input":{"command":"make"}}"#] {
+        let cmd = format!("printf '%s' '{text}' | AHENO_HOME='{}' '{BIN}' hook; echo code $?", dir.display());
+        assert_eq!(sh(&cmd), "code 0\n", "{text}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

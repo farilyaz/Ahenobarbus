@@ -41,15 +41,7 @@ impl Answer {
 }
 
 fn quoted(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' | '\\' => out.extend(['\\', c]),
-            c if c.is_control() => out += &format!("\\u{:04x}", c as u32),
-            c => out.push(c),
-        }
-    }
-    out + "\""
+    serde_json::Value::from(text).to_string()
 }
 
 /// Prints the answer and returns the exit code: 0 to go ahead, 75 to wait.
@@ -103,6 +95,6 @@ mod tests {
     }
     #[test]
     fn strange_names_stay_valid_json() {
-        assert_eq!(quoted("a\"b\\c\n"), r#""a\"b\\c\u000a""#);
+        assert_eq!(quoted("a\"b\\c\n"), r#""a\"b\\c\n""#);
     }
 }

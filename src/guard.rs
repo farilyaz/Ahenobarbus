@@ -55,6 +55,10 @@ struct Slowed {
 /// Prints an event and keeps it for `aheno log`.
 fn say(text: &str) {
     println!("{text}");
+    log(text);
+}
+
+pub fn log(text: &str) {
     let path = crate::home().join("history.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
         let _ = std::fs::rename(&path, path.with_extension("old"));

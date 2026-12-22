@@ -1,6 +1,6 @@
 //! `aheno setup`: a person decides what is turned on. Agents can ask for it, but
 //! cannot answer.
-use crate::{login, mac, policy};
+use crate::{connect, login, mac, policy};
 use std::{
     env, fs,
     io::{self, IsTerminal, Write},
@@ -39,9 +39,13 @@ pub fn need_person(command: &str) -> io::Result<()> {
     Err(io::Error::other(format!("a person has to decide this. Ask them to run this in a terminal: aheno {command}")))
 }
 
+/// Instruction files of agents that cannot be connected directly. Older versions
+/// also wrote to those of Claude Code and Codex, so removing looks everywhere.
+const NOTED: usize = 2;
+
 /// Instruction files of the agents that are installed here.
-fn files(home: &Path) -> Vec<PathBuf> {
-    [(".claude", "CLAUDE.md"), (".codex", "AGENTS.md"), (".gemini", "GEMINI.md"), (".config/opencode", "AGENTS.md")]
+fn files(home: &Path, how_many: usize) -> Vec<PathBuf> {
+    [(".gemini", "GEMINI.md"), (".config/opencode", "AGENTS.md"), (".claude", "CLAUDE.md"), (".codex", "AGENTS.md")][..how_many]
         .iter()
         .filter(|(folder, _)| home.join(folder).is_dir())
         .map(|(folder, file)| home.join(folder).join(file))
@@ -79,10 +83,13 @@ fn without_note(text: &str) -> String {
     format!("{before}{after}")
 }
 
-/// Takes our lines out of every instruction file again.
+/// Disconnects every agent again.
 pub fn forget() -> io::Result<usize> {
     let mut changed = 0;
-    for path in files(&home()) {
+    for path in connect::files(&home()) {
+        changed += connect::remove(&path)? as usize;
+    }
+    for path in files(&home(), 4) {
         let text = read(&path)?;
         let clean = without_note(&text);
         if clean != text {
@@ -131,16 +138,24 @@ pub fn run() -> io::Result<()> {
         }
         _ => println!("  Left as it was.\n"),
     }
-    let files = files(&home());
-    if !files.is_empty() {
-        println!("  Your agents can check for room before heavy work, if they know about aheno.");
-        println!("  This adds a short note to the end of:");
-        files.iter().for_each(|f| println!("    {}", f.display()));
-        if ["y", "yes"].contains(&ask("\n  Add it? [y/N]")?.as_str()) {
-            for f in &files {
+    let (hooks, notes) = (connect::files(&home()), files(&home(), NOTED));
+    if !hooks.is_empty() || !notes.is_empty() {
+        println!("  Your agents can also share this Mac automatically: their builds and tests then");
+        println!("  wait for room before they start. This adds a few lines to:");
+        hooks.iter().chain(&notes).for_each(|f| println!("    {}", f.display()));
+        if ["y", "yes"].contains(&ask("\n  Connect them? [y/N]")?.as_str()) {
+            let program = login::program()?;
+            for f in &hooks {
+                connect::add(f, &program.to_string_lossy())?;
+            }
+            for f in &notes {
                 fs::write(f, with_note(&read(f)?))?;
             }
-            println!("  Added. New agent sessions will see it.\n");
+            println!("  Connected, from the next agent session on.");
+            if hooks.iter().any(|f| f.ends_with("hooks.json")) {
+                println!("  Codex asks you to approve this once: type /hooks in Codex.");
+            }
+            println!();
         } else {
             println!("  Skipped.\n");
         }

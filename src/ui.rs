@@ -1,5 +1,6 @@
 //! What people see: `aheno status` once, or `aheno top` live.
 use crate::{
+    balance,
     bars::{self, Cells, Ink, WIDTH},
     jobs, mac,
     policy::{self, Health},
@@ -90,6 +91,8 @@ enum State {
     Working,
     Slowed,
     Paused,
+    /// Not started yet: `aheno hook` waits for room.
+    Waiting,
 }
 
 /// A job, or several with the same name in the same state.
@@ -112,6 +115,7 @@ impl Row {
             State::Working => "working".into(),
             State::Slowed => p.health(Health::Strained, "slowed"),
             State::Paused => p.health(Health::Strained, "paused"),
+            State::Waiting => p.dim("waiting"),
         }
     }
 }
@@ -190,10 +194,10 @@ fn draw(v: &View, frame: usize, p: Paint) -> String {
         let pace = match r.state {
             State::Working => frame,
             State::Slowed => frame / 4,
-            State::Paused => 0,
+            State::Paused | State::Waiting => 0,
         };
         let mut cells = bars::train(r.cpu, pace);
-        if r.state == State::Paused {
+        if r.state >= State::Paused {
             cells.iter_mut().for_each(|c| c.1 = Ink::Off);
         }
         let (name, pid) = match r.count {
@@ -264,6 +268,15 @@ fn look(gap: Duration, services: &HashSet<i32>, limit: usize) -> View {
         })
         .collect();
     found.retain(|r| r.cpu >= 1.0 || r.mem >> 20 >= 20 || r.state != State::Working);
+    found.extend(balance::waiting().into_iter().map(|(id, name)| Row {
+        name,
+        pid: id.pid,
+        start: id.start,
+        count: 1,
+        cpu: 0.0,
+        mem: 0,
+        state: State::Waiting,
+    }));
     let (rows, hidden) = group(found, limit);
     let kids = jobs::children(&table);
     let agents: Vec<_> = table.values().filter(|p| jobs::is_agent(p)).collect();

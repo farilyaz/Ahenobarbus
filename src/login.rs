@@ -33,11 +33,17 @@ fn domain() -> String {
     format!("gui/{}", unsafe { libc::getuid() })
 }
 
-pub fn install(flags: &[String]) -> io::Result<()> {
+/// Where we are installed. A copy in a build folder may disappear at any time.
+pub fn program() -> io::Result<PathBuf> {
     let program = env::current_exe()?;
     if program.components().any(|c| c.as_os_str() == "target") {
         return Err(io::Error::other("install the program first: cargo install --path ."));
     }
+    Ok(program)
+}
+
+pub fn install(flags: &[String]) -> io::Result<()> {
+    let program = program()?;
     let path = file();
     fs::create_dir_all(path.parent().expect("has a folder"))?;
     launchctl(&["bootout", &format!("{}/{LABEL}", domain())]);

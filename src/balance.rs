@@ -1,0 +1,384 @@
+//! `aheno hook`: agents run this before every shell command. A heavy command
+//! waits here until there is room, and then starts unchanged.
+use crate::{
+    guard, jobs, mac,
+    policy::{self, Cause, Health},
+    queue,
+};
+use std::{
+    collections::HashSet,
+    env, fs, io,
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+/// Commands that keep a Mac busy, with the subcommands that do so. None: all of them.
+const HEAVY: &[(&str, Option<&[&str]>)] = &[
+    ("cargo", Some(&["build", "b", "test", "t", "check", "c", "clippy", "bench", "doc", "nextest", "install"])),
+    ("go", Some(&["build", "test", "vet"])),
+    ("swift", Some(&["build", "test"])),
+    ("docker", Some(&["build", "buildx"])),
+    ("next", Some(&["build"])),
+    ("vite", Some(&["build"])),
+    ("cmake", Some(&["--build"])),
+    ("npm", Some(&["test", "t"])),
+    ("pnpm", Some(&["test", "t", "build", "lint"])),
+    ("yarn", Some(&["test", "build", "lint"])),
+    ("bun", Some(&["test", "build"])),
+    ("make", None),
+    ("ninja", None),
+    ("xcodebuild", None),
+    ("gradle", None),
+    ("gradlew", None),
+    ("mvn", None),
+    ("rustc", None),
+    ("pytest", None),
+    ("tox", None),
+    ("jest", None),
+    ("vitest", None),
+    ("tsc", None),
+    ("webpack", None),
+    ("rollup", None),
+    ("turbo", None),
+    ("mocha", None),
+    ("eslint", None),
+    ("playwright", None),
+    ("cypress", None),
+];
+/// Words in script names that mean work: `npm run test:unit`, `python train.py`.
+const HEAVY_SCRIPTS: &[&str] = &["test", "build", "lint", "typecheck", "type-check", "train", "bench"];
+/// Commands that only start another one.
+const THROUGH: &[&str] =
+    &["time", "nice", "env", "npx", "bunx", "uvx", "exec", "command", "caffeinate", "sudo", "timeout", "gtimeout"];
+
+/// Splits a shell line into commands and words. Quoted text stays one word, so
+/// `git commit -m "cargo test"` is not mistaken for a test run.
+fn commands(line: &str) -> Vec<Vec<String>> {
+    let (mut all, mut words, mut word, mut open) = (vec![], vec![], String::new(), false);
+    let mut quote = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('"') | None, '\\') => word.extend(chars.next()),
+            (Some(_), _) => word.push(c),
+            (None, '\'' | '"') => (quote, open) = (Some(c), true),
+            (None, _) if c.is_whitespace() || ";&|()".contains(c) => {
+                if open || !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                    open = false;
+                }
+                if ![' ', '\t'].contains(&c) && !words.is_empty() {
+                    all.push(std::mem::take(&mut words));
+                }
+            }
+            _ => word.push(c),
+        }
+    }
+    if open || !word.is_empty() {
+        words.push(word);
+    }
+    all.push(words);
+    all
+}
+
+/// A short name for the heavy part of a command, or None if it is light.
+pub fn heavy(line: &str) -> Option<String> {
+    commands(line).iter().find_map(|c| heavy_words(c))
+}
+
+fn heavy_words(words: &[String]) -> Option<String> {
+    let first = words.first()?;
+    let rest = &words[1..];
+    let program = first.rsplit('/').next().unwrap_or(first);
+    let assigns =
+        |w: &str| w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_'));
+    if assigns(first) {
+        return heavy_words(rest);
+    }
+    if program == "eval" {
+        return heavy(&rest.join(" "));
+    }
+    if jobs::SHELLS.contains(&program) {
+        // `zsh -lc "cargo test"`
+        let at = rest.iter().position(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('c'))?;
+        return heavy(rest.get(at + 1)?);
+    }
+    if THROUGH.contains(&program) {
+        let skip = rest.iter().take_while(|w| w.starts_with('-') || w.starts_with(|c: char| c.is_ascii_digit())).count();
+        return heavy_words(&rest[skip..]);
+    }
+    if rest.iter().any(|w| ["--help", "--version", "-V", "--watch", "--watchAll"].contains(&w.as_str())) {
+        return None; // Quick, or never finishes.
+    }
+    let plain = |from: &[String]| from.iter().position(|w| !w.starts_with('-') && !w.starts_with('+'));
+    let named = |script: &str| script.split(['/', ':', '_', '-', '.']).any(|part| HEAVY_SCRIPTS.contains(&part));
+    match program {
+        "aheno" if rest.first().is_some_and(|w| w == "run") => {
+            let skip = rest[1..].iter().take_while(|w| w.starts_with('-') || w.parse::<u64>().is_ok()).count();
+            return heavy_words(&rest[1 + skip..]);
+        }
+        "uv" | "poetry" if rest.first().is_some_and(|w| w == "run") => return heavy_words(&rest[1..]),
+        "npm" | "pnpm" | "yarn" | "bun" if rest.first().is_some_and(|w| w == "run") => {
+            return rest.get(1).filter(|s| named(s) && !s.contains("watch")).map(|s| format!("{program} {s}"));
+        }
+        p if p.starts_with("python") => {
+            if let Some(at) = rest.iter().position(|w| w == "-m") {
+                return heavy_words(&rest[at + 1..]);
+            }
+            return plain(rest)
+                .filter(|i| *i == 0)
+                .map(|i| &rest[i])
+                .filter(|s| s.ends_with(".py") && named(s))
+                .map(|s| s.rsplit('/').next().unwrap_or(s).to_string());
+        }
+        _ => {}
+    }
+    let (_, subs) = HEAVY.iter().find(|(name, _)| *name == program)?;
+    match subs {
+        None => Some(program.into()),
+        Some(subs) => {
+            let sub = rest.iter().find(|w| subs.contains(&w.as_str()) || (!w.starts_with('-') && !w.starts_with('+')))?;
+            subs.contains(&sub.as_str()).then(|| format!("{program} {sub}"))
+        }
+    }
+}
+
+/// A heavy command an agent is running right now.
+struct Running {
+    agent: i32,
+    shell: mac::Id,
+}
+
+struct Scene {
+    running: Vec<Running>,
+    /// `aheno run` jobs that nobody above counted already.
+    queued: usize,
+    agent: Option<i32>,
+    /// We are inside a heavy job, so waiting for it would never end.
+    inside: bool,
+}
+
+fn scene() -> Scene {
+    let table = mac::processes();
+    let kids = jobs::children(&table);
+    // Tests only look at their own pretend agents.
+    let only = env::var("AHENO_TEST_AGENTS").ok();
+    let mine = |p: &mac::Proc| only.as_ref().is_none_or(|dir| mac::path(p.id.pid).starts_with(dir.as_str()));
+    let mut running = vec![];
+    let mut counted = HashSet::new();
+    for a in table.values().filter(|p| jobs::is_agent(p) && mine(p)) {
+        let mut visit: Vec<i32> = kids.get(&a.id.pid).cloned().unwrap_or_default();
+        while let Some(pid) = visit.pop() {
+            let Some(p) = table.get(&pid).filter(|p| !jobs::is_agent(p)) else { continue };
+            if jobs::SHELLS.contains(&p.name.as_str()) && heavy_words(&mac::args(pid)).is_some() {
+                counted.extend(jobs::tree(pid, &kids));
+                running.push(Running { agent: a.id.pid, shell: p.id });
+            } else {
+                visit.extend(kids.get(&pid).into_iter().flatten());
+            }
+        }
+    }
+    let queued = table
+        .values()
+        .filter(|p| only.is_none() && !counted.contains(&p.id.pid) && kids.contains_key(&p.id.pid) && crate::is_queued(p))
+        .count();
+    let me = std::process::id() as i32;
+    let mut up = table.get(&me);
+    let mut agent = None;
+    for _ in 0..64 {
+        let Some(p) = up else { break };
+        if jobs::is_agent(p) {
+            agent = Some(p.id.pid);
+            break;
+        }
+        up = table.get(&p.ppid);
+    }
+    Scene { running, queued, agent, inside: counted.contains(&me) }
+}
+
+/// How many heavy jobs may run together. A calm Mac takes more than a strained one.
+fn limit(health: Health, slots: usize, cores: usize) -> usize {
+    if health == Health::Calm {
+        slots.max(cores / 4)
+    } else {
+        slots
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64
+}
+
+/// Commands we let through a moment ago, that may not be running yet.
+fn granted() -> Vec<(u64, i32)> {
+    let text = fs::read_to_string(crate::home().join("granted")).unwrap_or_default();
+    let parse = |l: &str| l.split_once(' ').and_then(|(t, a)| Some((t.parse().ok()?, a.parse().ok()?)));
+    text.lines().filter_map(parse).filter(|(t, _): &(u64, i32)| now().saturating_sub(*t) < 3_000_000).collect()
+}
+
+/// Of those, how many have not shown up yet.
+fn starting(granted: &[(u64, i32)], running: &[Running]) -> usize {
+    let agents: HashSet<i32> = granted.iter().map(|g| g.1).collect();
+    let missing = |a: &i32| {
+        let mine: Vec<u64> = granted.iter().filter(|g| g.1 == *a).map(|g| g.0).collect();
+        let first = mine.iter().min().copied().unwrap_or(0);
+        mine.len().saturating_sub(running.iter().filter(|r| r.agent == *a && r.shell.start >= first).count())
+    };
+    agents.iter().map(missing).sum()
+}
+
+fn note(pid: u32) -> PathBuf {
+    crate::home().join("waiting").join(pid.to_string())
+}
+
+/// Commands that are waiting for room: what they are, and who waits.
+pub fn waiting() -> Vec<(mac::Id, String)> {
+    let Ok(dir) = fs::read_dir(crate::home().join("waiting")) else { return vec![] };
+    dir.flatten()
+        .filter_map(|f| {
+            let pid = f.file_name().to_str()?.parse::<i32>().ok()?;
+            let id = mac::id_of(pid).filter(|_| mac::args(pid).get(1).is_some_and(|a| a == "hook"));
+            if id.is_none() {
+                let _ = fs::remove_file(f.path()); // It was stopped while waiting.
+            }
+            Some((id?, fs::read_to_string(f.path()).ok()?))
+        })
+        .collect()
+}
+
+/// Waits until the command may start. Returns why it had to wait.
+fn wait(name: &str, slots: usize, max: Duration) -> io::Result<Option<String>> {
+    let since = Instant::now();
+    let first = scene();
+    if first.inside {
+        return Ok(None);
+    }
+    let cores = thread::available_parallelism().map_or(4, |n| n.get());
+    let mut why = None;
+    let mut hold = |reason: String| -> io::Result<()> {
+        if why.is_none() {
+            why = Some(reason);
+            fs::create_dir_all(crate::home().join("waiting"))?;
+            fs::write(note(std::process::id()), name)?;
+        }
+        thread::sleep(Duration::from_millis(400));
+        Ok(())
+    };
+    let _line = loop {
+        match queue::try_lock("line")? {
+            Some(f) => break Some(f),
+            None if since.elapsed() >= max => break None,
+            None => hold("other heavy commands were ahead".into())?,
+        }
+    };
+    loop {
+        let s = scene();
+        let busy = s.running.len() + s.queued + starting(&granted(), &s.running);
+        let state = policy::assess(mac::vitals(), 0, policy::PAUSE_BELOW);
+        let full = state.health == Health::Danger && state.cause == Cause::Memory;
+        // With nothing to wait for, low memory only delays a command for a minute.
+        let blocked = busy >= limit(state.health, slots, cores) || (full && (busy > 0 || since.elapsed().as_secs() < 60));
+        if !blocked || since.elapsed() >= max {
+            break;
+        }
+        hold(if full { "memory was almost out".into() } else { format!("{busy} heavy job(s) were already running") })?;
+    }
+    if let Some(agent) = first.agent {
+        let mut recent = granted();
+        recent.push((now(), agent));
+        let text: String = recent.iter().map(|(t, a)| format!("{t} {a}\n")).collect();
+        fs::write(crate::home().join("granted"), text)?;
+    }
+    if why.is_some() {
+        let _ = fs::remove_file(note(std::process::id()));
+    }
+    Ok(why)
+}
+
+/// Whatever goes wrong here, the command still runs.
+pub fn hook(slots: usize, max: Duration) {
+    let Ok(input) = serde_json::from_reader::<_, serde_json::Value>(io::stdin().lock()) else { return };
+    let Some(name) = input["tool_input"]["command"].as_str().and_then(heavy) else { return };
+    if input["tool_name"] != "Bash" || env::var_os("AHENO_JOB").is_some() {
+        return;
+    }
+    let since = Instant::now();
+    let Ok(Some(why)) = wait(&name, slots, max) else { return };
+    let seconds = since.elapsed().as_secs().max(1);
+    guard::log(&format!("{name} waited {seconds} s, {why}"));
+    let text =
+        format!("aheno held `{name}` back for {seconds} s because {why}. This is normal, and the command itself is unchanged.");
+    let out = serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "additionalContext": text } });
+    println!("{out}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heavy_commands_are_recognized() {
+        for (line, name) in [
+            ("cargo test --workspace", "cargo test"),
+            ("cargo +nightly --locked build", "cargo build"),
+            ("cd app && RUST_LOG=debug cargo clippy 2>&1 | tail -5", "cargo clippy"),
+            ("npm test", "npm test"),
+            ("npm run test:unit", "npm test:unit"),
+            ("npx -y vitest run", "vitest"),
+            ("./node_modules/.bin/tsc -p .", "tsc"),
+            ("uv run pytest -q", "pytest"),
+            ("python3 -m pytest", "pytest"),
+            ("python scripts/train_model.py --epochs 3", "train_model.py"),
+            ("aheno run --slots 2 make -j8", "make"),
+            ("time ./gradlew assemble", "gradlew"),
+            ("timeout 60 go test ./...", "go test"),
+            ("echo start\ncargo build", "cargo build"),
+        ] {
+            assert_eq!(heavy(line).as_deref(), Some(name), "{line}");
+        }
+        // How Claude Code and Codex really start a command.
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let claude =
+            ["/bin/zsh", "-c", "source /tmp/snap.sh 2>/dev/null || true && eval 'cargo test' < /dev/null && pwd -P >| /tmp/x"];
+        assert_eq!(heavy_words(&words(&claude)).as_deref(), Some("cargo test"));
+        assert_eq!(heavy_words(&words(&["zsh", "-lc", "npm run build"])).as_deref(), Some("npm build"));
+    }
+    #[test]
+    fn light_commands_never_wait() {
+        for line in [
+            "",
+            "ls -la",
+            "git commit -m \"run cargo test && make\"",
+            "grep -rn 'cargo test' .",
+            "cat Makefile",
+            "cargo --version",
+            "cargo fmt",
+            "npm run dev",
+            "npm install",
+            "next dev",
+            "vitest --watch",
+            "python server.py",
+            "echo cargo test",
+            "aheno check",
+            "bash setup.sh",
+            "unfinished 'quote",
+        ] {
+            assert_eq!(heavy(line), None, "{line}");
+        }
+    }
+    #[test]
+    fn a_calm_mac_takes_more_jobs() {
+        assert_eq!(limit(Health::Calm, 1, 8), 2);
+        assert_eq!(limit(Health::Strained, 1, 8), 1);
+        assert_eq!(limit(Health::Calm, 4, 8), 4);
+    }
+    #[test]
+    fn a_command_let_through_counts_before_it_is_running() {
+        let run = |agent, start| Running { agent, shell: mac::Id { pid: 9, start } };
+        assert_eq!(starting(&[(100, 1), (110, 1), (100, 2)], &[]), 3);
+        assert_eq!(starting(&[(100, 1), (110, 1), (100, 2)], &[run(1, 120), run(2, 50)]), 2);
+        assert_eq!(starting(&[(100, 1)], &[run(1, 120)]), 0);
+    }
+}

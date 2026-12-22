@@ -2,9 +2,10 @@
 
 ## Unreleased
 
+- Automatic balancing: heavy commands from Claude Code and Codex wait until there is room, without any change to the command
 - `aheno check`: agents can ask if there is room before heavy work, also as JSON
 - `aheno run` says when a job is paused and when it continues, so an agent does not think it is stuck
-- `aheno setup`: choose what to turn on, and optionally tell your agents about it
+- `aheno setup`: choose what to turn on, and optionally connect your agents
 - `aheno install` now needs a terminal, so an agent does not turn protection on by accident
 - Stopping a paused `aheno run` job works right away
 

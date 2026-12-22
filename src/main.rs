@@ -2,8 +2,10 @@
 compile_error!("Ahenobarbus only supports macOS for now.");
 
 mod alert;
+mod balance;
 mod bars;
 mod check;
+mod connect;
 mod guard;
 mod jobs;
 mod keeper;
@@ -40,6 +42,7 @@ const HELP: &str = "
   FOR AGENTS AND SCRIPTS
     aheno check [--json]     is there room for heavy work? go, careful or wait
     aheno run <command>      run a heavy command when it is its turn
+    aheno hook               used by Claude Code and Codex, added by setup
     aheno help agents        how an agent should use this
 
   FIX
@@ -227,6 +230,14 @@ fn main() {
                 Ok(code) => std::process::exit(code),
                 Err(e) => fail(&e.to_string()),
             }
+        }
+        Some("hook") => {
+            let (mut slots, mut wait) = (queue::default_slots(), 300);
+            options(rest, &["--slots", "--max-wait"], &mut |k, n| match k {
+                "--slots" => slots = n.max(1) as usize,
+                _ => wait = n,
+            });
+            balance::hook(slots, Duration::from_secs(wait));
         }
         Some("guard") => {
             let mut o = guard::Options {
