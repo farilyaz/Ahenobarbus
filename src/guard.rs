@@ -293,6 +293,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 Action::Pause(id) => {
                     let (w, name) = label(id);
                     let members = pause(w, keeper)?;
+                    if members.is_empty() {
+                        continue; // Nothing was stopped, so look again right away.
+                    }
                     say(&format!("paused {name}: {}", state.why));
                     alerts.send(Kind::Paused, &format!("Paused {}", w.name), "It will carry on by itself. Nothing was lost.");
                     t.held.insert(id, Held { name, members, since: Instant::now() });

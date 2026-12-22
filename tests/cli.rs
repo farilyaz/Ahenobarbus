@@ -32,7 +32,11 @@ fn sh(cmd: &str) -> String {
 fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
     let t = Instant::now();
     while !ok() {
-        assert!(t.elapsed() < Duration::from_secs(10), "timed out: {what}");
+        if t.elapsed() > Duration::from_secs(10) {
+            let seen = sh("ps -Ao pid,ppid,stat,lstart,args | grep -E 'sleep [0-9]|aheno' | grep -v grep");
+            let logs = sh("tail -n 20 \"${TMPDIR:-/tmp}\"/aheno-*/history.log \"${TMPDIR:-/tmp}\"/aheno-*/paused 2>&1");
+            panic!("timed out: {what}\n{seen}\n{logs}");
+        }
         sleep(Duration::from_millis(30));
     }
 }

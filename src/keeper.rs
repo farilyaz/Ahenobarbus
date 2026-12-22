@@ -1,6 +1,6 @@
-//! The safety net. A tiny helper process remembers what is
-//! paused or slowed. If the guard
-//! dies for any reason, even `kill -9`, the pipe closes and everything resumes.
+//! The safety net. A tiny helper process remembers what is paused or slowed. If
+//! the guard dies for any reason, even `kill -9`, the pipe closes and everything
+//! resumes.
 use crate::mac::{self, Id};
 use std::{
     collections::HashSet,
@@ -35,18 +35,22 @@ impl Keeper {
             .spawn()?;
         Ok(Self { pipe: child.stdin.take().expect("piped"), _child: child })
     }
+    /// One write per message, so a kill halfway cannot leave half a message.
+    fn tell(&mut self, what: char, id: Id) -> io::Result<()> {
+        self.pipe.write_all(format!("{what}{} {}\n", id.pid, id.start).as_bytes())
+    }
     /// Must succeed before anything is paused.
     pub fn hold(&mut self, id: Id) -> io::Result<()> {
-        writeln!(self.pipe, "+{} {}", id.pid, id.start)
+        self.tell('+', id)
     }
     pub fn slow(&mut self, id: Id) -> io::Result<()> {
-        writeln!(self.pipe, "s{} {}", id.pid, id.start)
+        self.tell('s', id)
     }
     pub fn unslow(&mut self, id: Id) -> io::Result<()> {
-        writeln!(self.pipe, "n{} {}", id.pid, id.start)
+        self.tell('n', id)
     }
     pub fn free(&mut self, id: Id) -> io::Result<()> {
-        writeln!(self.pipe, "-{} {}", id.pid, id.start)
+        self.tell('-', id)
     }
 }
 

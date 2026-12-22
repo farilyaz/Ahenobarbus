@@ -143,7 +143,18 @@ fn start_of(b: &libc::proc_bsdinfo) -> u64 {
 }
 
 pub fn id_of(pid: i32) -> Option<Id> {
-    bsdinfo(pid).map(|b| Id { pid, start: start_of(&b) })
+    // macOS can fail to answer for a moment. Taking that for "gone" could leave
+    // a job paused, so ask again while the process still exists.
+    for _ in 0..5 {
+        if let Some(b) = bsdinfo(pid) {
+            return Some(Id { pid, start: start_of(&b) });
+        }
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    None
 }
 
 fn usage(pid: i32) -> (u64, u64) {
