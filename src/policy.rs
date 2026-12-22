@@ -44,7 +44,7 @@ pub const PAUSE_BELOW: i32 = 15;
 pub fn assess(v: Vitals, swap_growth: u64, pause_below: i32) -> State {
     let s = |health, cause, why| State { health, cause, why };
     if v.level >= 4 {
-        s(Health::Danger, Cause::Memory, "macOS reports critical memory pressure")
+        s(Health::Danger, Cause::Memory, "memory pressure is critical")
     } else if v.free_pct <= pause_below {
         s(Health::Danger, Cause::Memory, "memory is running out")
     } else if v.level >= 2 && swap_growth >= FAST_SWAP {
