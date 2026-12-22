@@ -44,7 +44,7 @@ fn with(settings: Value, program: &str) -> Option<Value> {
     let groups = events.entry("PreToolUse").or_insert_with(|| json!([])).as_array_mut()?;
     let command = format!("'{}' hook", program.replace('\'', r"'\''"));
     let hook = json!({ "type": "command", "command": command, "timeout": 330, "statusMessage": "Checking for room on this Mac" });
-    groups.push(json!({ "matcher": "Bash", "hooks": [hook] }));
+    groups.push(json!({ "matcher": "Bash|Agent|Task|spawn_agent", "hooks": [hook] }));
     Some(settings)
 }
 

@@ -1,7 +1,7 @@
 //! `aheno hook`: agents run this before every shell command. A heavy command
 //! waits here until there is room, and then starts unchanged.
 use crate::{
-    guard, jobs, mac,
+    agents, guard, jobs, mac,
     policy::{self, Cause, Health},
     queue,
 };
@@ -163,12 +163,10 @@ struct Scene {
 fn scene() -> Scene {
     let table = mac::processes();
     let kids = jobs::children(&table);
-    // Tests only look at their own pretend agents.
-    let only = env::var("AHENO_TEST_AGENTS").ok();
-    let mine = |p: &mac::Proc| only.as_ref().is_none_or(|dir| mac::path(p.id.pid).starts_with(dir.as_str()));
+    let testing = env::var_os("AHENO_TEST_AGENTS").is_some();
     let mut running = vec![];
     let mut counted = HashSet::new();
-    for a in table.values().filter(|p| jobs::is_agent(p) && mine(p)) {
+    for a in table.values().filter(|p| jobs::is_agent(p) && agents::in_scope(p)) {
         let mut visit: Vec<i32> = kids.get(&a.id.pid).cloned().unwrap_or_default();
         while let Some(pid) = visit.pop() {
             let Some(p) = table.get(&pid).filter(|p| !jobs::is_agent(p)) else { continue };
@@ -182,7 +180,7 @@ fn scene() -> Scene {
     }
     let queued = table
         .values()
-        .filter(|p| only.is_none() && !counted.contains(&p.id.pid) && kids.contains_key(&p.id.pid) && crate::is_queued(p))
+        .filter(|p| !testing && !counted.contains(&p.id.pid) && kids.contains_key(&p.id.pid) && crate::is_queued(p))
         .count();
     let me = std::process::id() as i32;
     let mut up = table.get(&me);
@@ -297,9 +295,33 @@ fn wait(name: &str, slots: usize, max: Duration) -> io::Result<Option<String>> {
     Ok(why)
 }
 
+/// One more agent on a Mac that is out of memory makes everything worse, so
+/// after a short wait the answer is no, with a reason the agent can act on.
+fn new_agent() {
+    let full = || {
+        let s = policy::assess(mac::vitals(), 0, policy::PAUSE_BELOW);
+        s.health == Health::Danger && s.cause == Cause::Memory
+    };
+    let patience = Duration::from_secs(if env::var_os("AHENO_TEST_VITALS").is_some() { 1 } else { 20 });
+    let since = Instant::now();
+    while full() {
+        if since.elapsed() >= patience {
+            guard::log("refused one more agent: memory is almost out");
+            let why = "This Mac is almost out of memory, so aheno did not start another agent. Continue with the agents you have, or do this step yourself, and try again in a few minutes.";
+            let out = serde_json::json!({ "hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why } });
+            return println!("{out}");
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
 /// Whatever goes wrong here, the command still runs.
 pub fn hook(slots: usize, max: Duration) {
     let Ok(input) = serde_json::from_reader::<_, serde_json::Value>(io::stdin().lock()) else { return };
+    if ["Agent", "Task", "spawn_agent"].iter().any(|t| input["tool_name"] == *t) {
+        return new_agent();
+    }
     let Some(name) = input["tool_input"]["command"].as_str().and_then(heavy) else { return };
     if input["tool_name"] != "Bash" || env::var_os("AHENO_JOB").is_some() {
         return;

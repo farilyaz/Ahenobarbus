@@ -15,26 +15,35 @@ const SUSTAINED: u32 = 10;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Cpu,
+    Crowd,
     Heat,
     Memory,
     Paused,
+    Help,
 }
 
 pub struct Alerts {
     pub enabled: bool,
     over: u32,
+    crowded: u32,
     last: HashMap<Kind, Instant>,
 }
 
 impl Alerts {
     pub fn new(enabled: bool) -> Self {
-        Self { enabled, over: 0, last: HashMap::new() }
+        Self { enabled, over: 0, crowded: 0, last: HashMap::new() }
     }
 
     /// Has CPU just been over the cap for long enough to mention?
     pub fn cpu_over(&mut self, percent: u32, cap: u32) -> bool {
         self.over = if percent > cap { self.over.saturating_add(1) } else { 0 };
         self.over == SUSTAINED
+    }
+
+    /// Have too many agents been working for long enough to mention?
+    pub fn too_many(&mut self, busy: usize, max: usize) -> bool {
+        self.crowded = if busy > max { self.crowded.saturating_add(1) } else { 0 };
+        self.crowded == SUSTAINED / 2
     }
 
     fn due(&mut self, kind: Kind, now: Instant) -> bool {
@@ -89,6 +98,13 @@ mod tests {
         assert!(!a.cpu_over(50, 75));
         assert_eq!((0..50).filter(|_| a.cpu_over(90, 75)).count(), 1);
         assert!(!a.cpu_over(75, 75), "at the cap is fine");
+    }
+    #[test]
+    fn a_crowd_is_mentioned_once_until_it_is_gone() {
+        let mut a = Alerts::new(true);
+        assert_eq!((0..50).filter(|_| a.too_many(6, 4)).count(), 1);
+        assert!(!a.too_many(4, 4));
+        assert_eq!((0..50).filter(|_| a.too_many(5, 4)).count(), 1);
     }
     #[test]
     fn each_kind_waits_five_minutes() {

@@ -126,6 +126,8 @@ pub struct Work {
     pub stopped: bool,
     pub mem: u64,
     pub cpu_ns: u64,
+    /// Yours, not an agent's. Only touched as a last resort.
+    pub local: bool,
 }
 
 /// `only`: watch just this process as if it were an agent.
@@ -176,6 +178,19 @@ pub fn find(
             visit.push((*k, shell, queued(p)));
         }
     }
+    collect(t, &roots, false, me, uid, args, queued)
+}
+
+fn collect(
+    t: &Table,
+    roots: &HashSet<i32>,
+    local: bool,
+    me: i32,
+    uid: u32,
+    args: &dyn Fn(i32) -> Vec<String>,
+    queued: &dyn Fn(&Proc) -> bool,
+) -> Vec<Work> {
+    let kids = children(t);
     let mut out: Vec<Work> = roots
         .iter()
         .filter_map(|r| {
@@ -190,11 +205,49 @@ pub fn find(
                 name: describe(&t[r], args),
                 mem: all.iter().map(|p| p.mem).sum(),
                 cpu_ns: all.iter().map(|p| p.cpu_ns).sum(),
+                local,
             })
         })
         .collect();
     out.sort_by_key(|w| w.id.start);
     out
+}
+
+/// Heavy programs that are yours: builds and scripts you started in a terminal,
+/// and apps you said may be paused.
+pub fn locals(
+    t: &Table,
+    allowed: &dyn Fn(&Proc) -> bool,
+    me: i32,
+    uid: u32,
+    args: &dyn Fn(i32) -> Vec<String>,
+    queued: &dyn Fn(&Proc) -> bool,
+) -> Vec<Work> {
+    let candidate = |p: &Proc| p.uid == uid && (is_dev_tool(p) && is_work(p, args));
+    let mine = |p: &&Proc| {
+        if p.uid != uid {
+            return false;
+        }
+        if p.ppid == 1 {
+            return allowed(p);
+        }
+        if !candidate(p) {
+            return false;
+        }
+        let (mut shell, mut at) = (false, t.get(&p.ppid));
+        for _ in 0..64 {
+            let Some(up) = at.filter(|q| q.id.pid > 1) else { break };
+            // Belongs to an agent, or to a bigger job that is listed itself.
+            if is_agent(up) || queued(up) || candidate(up) {
+                return false;
+            }
+            shell |= is(SHELLS, &up.name);
+            at = t.get(&up.ppid);
+        }
+        shell
+    };
+    let roots = t.values().filter(mine).map(|p| p.id.pid).collect();
+    collect(t, &roots, true, me, uid, args, queued)
 }
 
 #[cfg(test)]

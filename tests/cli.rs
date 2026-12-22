@@ -358,3 +358,82 @@ fn a_broken_hook_message_never_stops_a_command() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Starts a guard that sees only the pretend agents and programs in `dir`.
+fn guard_of(dir: &std::path::Path, extra: &[&str]) -> std::process::Child {
+    let mut c = Command::new(BIN);
+    c.args(["guard", "--enforce", "--min-mb", "0", "--min-cpu", "0"]).args(extra);
+    c.env("AHENO_HOME", dir).env("AHENO_TEST_AGENTS", dir).env("AHENO_TEST_VITALS", dir.join("vitals"));
+    c.env("AHENO_TICK_MS", "100").env("AHENO_TEST_NOTIFY", dir.join("notes")).env("AHENO_TEST_CPU", "91");
+    c.stdout(Stdio::null()).spawn().unwrap()
+}
+fn state_of(command: &str) -> String {
+    sh(&format!("ps -o state= -p $(pgrep -xf '{command}' | head -1)")).trim().to_string()
+}
+
+#[test]
+fn your_own_programs_are_paused_last_and_come_back_first() {
+    let dir = fs::canonicalize(temp("mine")).unwrap();
+    fs::write(dir.join("vitals"), CALM).unwrap();
+    let n = std::process::id();
+    let job = |k: u32| format!("sleep 200.{n}{k}");
+    let mut a = agent(&dir, "one", &format!("{} & sleep 0.3; {} & wait", job(1), job(2)));
+    // Your terminal, running your own test suite.
+    for name in ["zsh", "pytest"] {
+        fs::copy(BIN, dir.join(name)).unwrap();
+    }
+    let mut mine = Command::new(dir.join("zsh"));
+    mine.args(["run", "--slots", "9"]).arg(dir.join("pytest")).args(["run", "sleep", &format!("200.{n}3")]);
+    let mut mine = mine.env("AHENO_HOME", &dir).env("AHENO_JOB", "1").spawn().unwrap();
+    wait_for("three jobs", || (1..=3).all(|k| !state_of(&job(k)).is_empty()));
+    let mut guard = guard_of(&dir, &[]);
+    let paused = |k| state_of(&job(k)).starts_with('T');
+    sleep(Duration::from_millis(500));
+    assert!((1..=3).all(|k| !paused(k)));
+    fs::write(dir.join("vitals"), DANGER).unwrap();
+    wait_for("the agent's newest job to pause", || paused(2));
+    assert!(!paused(3), "yours must not go first");
+    wait_for("yours to pause too", || paused(3));
+    assert!(!paused(1), "the oldest agent job keeps running");
+    fs::write(dir.join("vitals"), CALM).unwrap();
+    wait_for("yours to come back", || !paused(3));
+    assert!(paused(2), "yours comes back first");
+    wait_for("everything to come back", || !paused(2));
+    sh(&format!("kill {}; pkill -f 'sleep 200.{n}'", guard.id()));
+    for c in [&mut guard, &mut a, &mut mine] {
+        let _ = c.wait();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn too_many_agents_cause_one_alert_with_names() {
+    let dir = fs::canonicalize(temp("crowd")).unwrap();
+    fs::write(dir.join("vitals"), CALM).unwrap();
+    // Each keeps a core a little busy.
+    let work = "for i in $(seq 1 60); do n=0; while [ $n -lt 4000 ]; do n=$((n+1)); done; sleep 0.03; done";
+    let mut all: Vec<_> = (0..3).map(|k| agent(&dir, &format!("a{k}"), work)).collect();
+    let mut guard = guard_of(&dir, &["--max-agents", "2"]);
+    let notes = || fs::read_to_string(dir.join("notes")).unwrap_or_default();
+    wait_for("the alert", || notes().contains("3 agents are working at once: 3 in Claude Code"));
+    sleep(Duration::from_millis(800));
+    assert_eq!(notes().matches("working at once:").count(), 1, "{}", notes());
+    sh(&format!("kill {}", guard.id()));
+    let _ = guard.wait();
+    all.iter_mut().for_each(|a| drop(a.kill().and_then(|_| a.wait())));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn no_new_agents_when_memory_is_gone() {
+    let dir = temp("spawn");
+    let ask = |vitals: &str| {
+        fs::write(dir.join("vitals"), vitals).unwrap();
+        let env = format!("AHENO_HOME='{0}' AHENO_TEST_VITALS='{0}/vitals'", dir.display());
+        sh(&format!(r#"echo '{{"tool_name":"Agent","tool_input":{{"prompt":"make"}}}}' | {env} '{BIN}' hook"#))
+    };
+    assert_eq!(ask(CALM), "");
+    assert_eq!(ask(HOT), "", "heat alone does not stop new agents");
+    assert!(ask(DANGER).contains(r#""permissionDecision":"deny""#));
+    fs::remove_dir_all(dir).unwrap();
+}

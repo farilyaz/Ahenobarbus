@@ -23,6 +23,8 @@ pub enum Health {
 pub enum Cause {
     Nothing,
     Heat,
+    /// Too many agents at once. Nothing is wrong yet, so slowing is enough.
+    Crowd,
     Memory,
 }
 
@@ -67,6 +69,8 @@ pub struct Job {
     pub slowed_for: Option<Duration>,
     /// Using a lot of CPU, so slowing it would help.
     pub hungry: bool,
+    /// Yours, not an agent's: held back last, let go first, and never slowed.
+    pub local: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,11 +86,13 @@ pub enum Action {
 /// Mac a slowed job can almost stop, and if every job were slowed none would
 /// finish and free its memory. No job is held back longer than `max_pause` at once.
 pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
-    let oldest = |paused: bool| jobs.iter().filter(|j| j.paused_for.is_some() == paused).min_by_key(|j| j.id.start);
+    let oldest = jobs.iter().filter(|j| j.paused_for.is_none()).min_by_key(|j| (j.local, j.id.start));
+    // Yours come back first.
+    let next_back = jobs.iter().filter(|j| j.paused_for.is_some()).min_by_key(|j| (!j.local, j.id.start));
     let calm = state.health == Health::Calm;
     let danger = state.health == Health::Danger;
-    if let Some(job) = oldest(true) {
-        if calm || oldest(false).is_none() {
+    if let Some(job) = next_back {
+        if calm || oldest.is_none() {
             return Action::Resume(job.id);
         }
         if let Some(late) = jobs.iter().find(|j| j.paused_for.is_some_and(|d| d >= max_pause)) {
@@ -97,15 +103,17 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
         let slowed = jobs.iter().filter(|j| j.slowed_for.is_some()).min_by_key(|j| j.id.start);
         return slowed.map_or(Action::Wait, |j| Action::Restore(j.id));
     }
-    let keep = oldest(false).map(|j| j.id);
+    let keep = oldest.map(|j| j.id);
     let too_long = |j: &&Job| j.slowed_for.is_some_and(|d| d >= max_pause || Some(j.id) == keep) && j.paused_for.is_none();
     if let Some(job) = jobs.iter().filter(too_long).min_by_key(|j| j.id.start) {
         return Action::Restore(job.id);
     }
-    if state.cause == Cause::Heat {
+    if matches!(state.cause, Cause::Heat | Cause::Crowd) {
         let next = jobs
             .iter()
-            .filter(|j| j.hungry && !j.grace && j.slowed_for.is_none() && j.paused_for.is_none() && Some(j.id) != keep)
+            .filter(|j| {
+                j.hungry && !j.local && !j.grace && j.slowed_for.is_none() && j.paused_for.is_none() && Some(j.id) != keep
+            })
             .max_by_key(|j| j.id.start);
         if let Some(job) = next {
             return Action::Slow(job.id);
@@ -113,12 +121,12 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     }
     if danger {
         // Pausing something idle would not cool anything.
-        let helps = |j: &Job| state.cause != Cause::Heat || j.hungry || j.slowed_for.is_some();
+        let helps = |j: &Job| state.cause != Cause::Heat || ((j.hungry || j.slowed_for.is_some()) && !j.local);
         let newest = jobs
             .iter()
             .filter(|j| helps(j))
             .filter(|j| j.paused_for.is_none() && !j.grace && Some(j.id) != keep)
-            .max_by_key(|j| j.id.start);
+            .max_by_key(|j| (!j.local, j.id.start));
         if let Some(job) = newest {
             return Action::Pause(job.id);
         }
@@ -132,7 +140,7 @@ mod tests {
     const MAX: Duration = Duration::from_secs(90);
 
     fn job(n: u64, paused: Option<u64>) -> Job {
-        Job { id: id(n), paused_for: paused.map(Duration::from_secs), grace: false, slowed_for: None, hungry: true }
+        Job { id: id(n), paused_for: paused.map(Duration::from_secs), grace: false, slowed_for: None, hungry: true, local: false }
     }
     fn slowed(n: u64) -> Job {
         Job { slowed_for: Some(Duration::from_secs(5)), ..job(n, None) }
@@ -170,6 +178,23 @@ mod tests {
     fn low_memory_pauses_the_newest_and_keeps_the_oldest() {
         let jobs = [job(1, None), job(3, None), job(2, None)];
         assert_eq!(decide(full(), &jobs, MAX), Action::Pause(id(3)));
+    }
+    #[test]
+    fn your_own_programs_are_the_last_resort() {
+        let mine = |n, paused| Job { local: true, ..job(n, paused) };
+        // The newest agent job goes first, even though yours is newer.
+        assert_eq!(decide(full(), &[job(1, None), job(2, None), mine(9, None)], MAX), Action::Pause(id(2)));
+        assert_eq!(decide(full(), &[job(1, None), job(2, Some(5)), mine(9, None)], MAX), Action::Pause(id(9)));
+        assert_eq!(decide(full(), &[mine(1, None), mine(2, None)], MAX), Action::Pause(id(2)));
+        assert_eq!(decide(calm(), &[job(1, None), job(2, Some(5)), mine(9, Some(5))], MAX), Action::Resume(id(9)));
+        // Heat alone never touches them.
+        assert_eq!(decide(v(1, 80, 3), &[job(1, None), mine(9, None)], MAX), Action::Wait);
+    }
+    #[test]
+    fn a_crowd_is_slowed_but_not_paused() {
+        let crowd = State { health: Health::Strained, cause: Cause::Crowd, why: "" };
+        assert_eq!(decide(crowd, &[job(1, None), job(2, None)], MAX), Action::Slow(id(2)));
+        assert_eq!(decide(crowd, &[job(1, None), slowed(2)], MAX), Action::Wait);
     }
     #[test]
     fn never_pauses_the_only_job() {

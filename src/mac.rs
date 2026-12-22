@@ -14,6 +14,7 @@ extern "C" {
     static mach_task_self_: u32;
     fn mach_host_self() -> u32;
     fn host_processor_info(host: u32, flavor: libc::c_int, cpus: *mut u32, info: *mut *mut u32, count: *mut u32) -> libc::c_int;
+    fn proc_pidfdinfo(pid: libc::c_int, fd: i32, flavor: libc::c_int, buf: *mut libc::c_void, size: libc::c_int) -> libc::c_int;
     fn vm_deallocate(task: u32, address: usize, size: usize) -> libc::c_int;
     #[link_name = "mach_timebase_info"]
     fn timebase_info(info: *mut Timebase) -> libc::c_int;
@@ -220,6 +221,34 @@ pub fn processes() -> HashMap<i32, Proc> {
         );
     }
     out
+}
+
+/// Paths of the files a process has open.
+pub fn open_files(pid: i32) -> Vec<String> {
+    const LIST: libc::c_int = 1; // PROC_PIDLISTFDS
+    const PATH: libc::c_int = 2; // PROC_PIDFDVNODEPATHINFO
+    const PATH_AT: usize = 176; // where the path starts in vnode_fdinfowithpath
+    let mut fds = vec![[0u32; 2]; 4096]; // (number, type)
+    let n = unsafe { libc::proc_pidinfo(pid, LIST, 0, fds.as_mut_ptr().cast(), (fds.len() * 8) as i32) };
+    fds.truncate(n.max(0) as usize / 8);
+    let path = |fd: u32| {
+        let mut buf = [0u8; 1200];
+        let n = unsafe { proc_pidfdinfo(pid, fd as i32, PATH, buf.as_mut_ptr().cast(), buf.len() as i32) };
+        let bytes = buf.get(PATH_AT..n.max(0) as usize)?;
+        let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+        Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
+    };
+    fds.into_iter().filter(|f| f[1] == 1).filter_map(|f| path(f[0])).collect()
+}
+
+/// The program of the app in front, which you are probably using right now.
+pub fn front_app() -> Option<i32> {
+    let ask = |args: &[&str]| {
+        let out = std::process::Command::new("/usr/bin/lsappinfo").args(args).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let front = ask(&["front"])?;
+    ask(&["info", "-only", "pid", &front])?.rsplit('=').next()?.trim().parse().ok()
 }
 
 pub fn is_stopped(pid: i32) -> bool {

@@ -1,5 +1,6 @@
 //! Watches the Mac and pauses the newest heavy job before everything freezes.
 use crate::{
+    agents::{self, App},
     alert::{Alerts, Kind},
     jobs::{self, Table, Work},
     keeper::Keeper,
@@ -28,10 +29,14 @@ pub struct Options {
     pub min_mb: u64,
     pub min_cpu: u64,
     pub max_pause: Duration,
+    pub max_agents: usize,
+    /// Also hold back your own heavy programs when nothing else helps.
+    pub locals: bool,
 }
 
 struct Held {
     name: String,
+    local: bool,
     members: Vec<Id>,
     since: Instant,
 }
@@ -129,6 +134,29 @@ fn resume(held: &Held, keeper: &mut Keeper) -> io::Result<()> {
     held.members.iter().try_for_each(|id| keeper.free(*id))
 }
 
+/// Apps you allowed us to pause, one name per line.
+pub fn allowed_apps() -> Vec<String> {
+    let text = std::fs::read_to_string(crate::home().join("apps")).unwrap_or_default();
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
+/// Memory per app, biggest first.
+pub fn app_sizes(table: &Table) -> Vec<(String, u64)> {
+    let mut sizes: HashMap<String, u64> = HashMap::new();
+    for p in table.values() {
+        if let Some(app) = agents::app_name(&mac::path(p.id.pid)) {
+            *sizes.entry(app.into()).or_default() += p.mem;
+        }
+    }
+    let mut sizes: Vec<_> = sizes.into_iter().collect();
+    sizes.sort_by_key(|(name, mem)| (std::cmp::Reverse(*mem), name.clone()));
+    sizes
+}
+
+fn biggest_app(table: &Table) -> Option<(String, u64)> {
+    app_sizes(table).into_iter().next().filter(|(_, mem)| *mem > 512 << 20)
+}
+
 pub fn run(o: Options) -> io::Result<()> {
     let Some(_lock) = crate::queue::try_lock("guard")? else {
         return Err(io::Error::other("another guard is already running"));
@@ -166,6 +194,12 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut quiet_until = Instant::now();
     let mut services: HashSet<i32> = HashSet::new();
     let mut services_at: Option<Instant> = None;
+    let mut agent_cpu: HashMap<Id, u64> = HashMap::new();
+    let mut agents_at = Instant::now();
+    let mut apps: Vec<App> = vec![];
+    let mut crowded = false;
+    let mut over_cap = false;
+    let mut stuck = 0u32;
     println!(
         "watching{}",
         if o.enforce { ". Heavy agent jobs may be slowed or paused for a while." } else { " only. Add --enforce to let it act." }
@@ -202,23 +236,50 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             alerts.send(kind, title, text);
         }
         calm_checks = if now.health == Health::Calm { calm_checks.saturating_add(1) } else { 0 };
-        let state = if now.health == Health::Calm && calm_checks < SETTLE {
+        let state = if now.health == Health::Calm && crowded && over_cap {
+            State { health: Health::Strained, cause: Cause::Crowd, why: "too many agents at once" }
+        } else if now.health == Health::Calm && calm_checks < SETTLE {
             State { health: Health::Strained, cause: Cause::Nothing, why: "settling down" }
         } else {
             now
         };
 
-        let table = mac::processes();
+        let table = agents::processes();
+        if o.only.is_none() && (agents_at.elapsed() >= tick * 2 || agent_cpu.is_empty()) {
+            let found = agents::find(&table);
+            apps = agents::apps(&agent_cpu, &found, agents_at.elapsed().as_nanos() as u64);
+            agents_at = Instant::now();
+            agent_cpu = found.iter().map(|a| (a.id, a.cpu_ns)).collect();
+            let busy = apps.iter().map(|a| a.busy).sum::<usize>();
+            if alerts.too_many(busy, o.max_agents) {
+                crowded = true;
+                let who = agents::summary(&apps);
+                say(&format!("{busy} agents are working at once: {who}"));
+                let text = if o.enforce {
+                    "The newest jobs will give way if your Mac struggles."
+                } else {
+                    "Your Mac may start to struggle."
+                };
+                alerts.send(Kind::Crowd, &format!("{busy} agents are working at once"), &format!("{who}. {text}"));
+            }
+            crowded &= busy > o.max_agents;
+        }
         let elapsed = last_look.elapsed().as_nanos().max(1) as u64;
         last_look = Instant::now();
         if o.only.is_none() && services_at.is_none_or(|t| t.elapsed() > GRACE) {
             services = crate::agent_services();
             services_at = Some(Instant::now());
         }
-        let work = jobs::find(&table, o.only, &services, me, uid, &mac::args, &crate::is_queued);
+        let mut work = jobs::find(&table, o.only, &services, me, uid, &mac::args, &crate::is_queued);
+        if o.locals && o.only.is_none() {
+            let allowed = allowed_apps();
+            let may = |p: &mac::Proc| agents::app_name(&mac::path(p.id.pid)).is_some_and(|a| allowed.iter().any(|n| n == a));
+            work.extend(jobs::locals(&table, &may, me, uid, &mac::args, &crate::is_queued));
+        }
         let ticks_now = mac::cpu_ticks();
         let total_cpu = mac::cpu_percent(ticks, ticks_now);
         ticks = ticks_now;
+        over_cap = total_cpu > o.cpu_cap;
         let mut busiest: Option<(u64, &str)> = None;
         let mut now_cpu = HashMap::new();
         let mut list: Vec<Job> = vec![];
@@ -237,7 +298,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             let slowed_for = t.slowed.get(&w.id).map(|s| s.since.elapsed());
             if (w.mem >> 20 >= o.min_mb || hungry || slowed_for.is_some()) && !t.held.contains_key(&w.id) {
                 let grace = recent.get(&w.id).is_some_and(|at| at.elapsed() < GRACE);
-                list.push(Job { id: w.id, paused_for: None, grace, slowed_for, hungry });
+                list.push(Job { id: w.id, paused_for: None, grace, slowed_for, hungry, local: w.local });
             }
         }
         if alerts.cpu_over(total_cpu, o.cpu_cap) {
@@ -265,6 +326,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             grace: false,
             slowed_for: t.slowed.get(id).map(|s| s.since.elapsed()),
             hungry: false,
+            local: h.local,
         }));
         recent.retain(|_, at| at.elapsed() < GRACE);
 
@@ -296,13 +358,18 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 }
                 Action::Pause(id) => {
                     let (w, name) = label(id);
+                    // Never freeze the app you are using right now.
+                    if w.local && mac::front_app() == Some(id.pid) {
+                        recent.insert(id, Instant::now());
+                        continue;
+                    }
                     let members = pause(w, keeper)?;
                     if members.is_empty() {
                         continue; // Nothing was stopped, so look again right away.
                     }
                     say(&format!("paused {name}: {}", state.why));
                     alerts.send(Kind::Paused, &format!("Paused {}", w.name), "It will carry on by itself. Nothing was lost.");
-                    t.held.insert(id, Held { name, members, since: Instant::now() });
+                    t.held.insert(id, Held { name, local: w.local, members, since: Instant::now() });
                 }
                 Action::Resume(id) => {
                     let h = t.held.remove(&id).expect("came from this list");
@@ -310,7 +377,21 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     recent.insert(id, Instant::now());
                     resume(&h, keeper)?;
                 }
-                Action::Wait => {}
+                Action::Wait if state.health == Health::Danger && state.cause == Cause::Memory && o.only.is_none() => {
+                    // Everything we may touch is held already. If that does not
+                    // help within a few checks, the rest is up to you.
+                    stuck = stuck.saturating_add(1);
+                    if let Some((app, mem)) = biggest_app(&table).filter(|_| stuck == SETTLE) {
+                        let gb = mem as f64 / (1u64 << 30) as f64;
+                        say(&format!("nothing left to hold back. {app} uses the most memory: {gb:.1} GB"));
+                        alerts.send(
+                            Kind::Help,
+                            "Your Mac needs your help",
+                            &format!("{app} uses {gb:.1} GB. Closing it helps the most."),
+                        );
+                    }
+                }
+                Action::Wait => stuck = 0,
             }
         }
         thread::sleep(tick);

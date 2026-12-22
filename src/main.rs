@@ -1,6 +1,7 @@
 #[cfg(not(target_os = "macos"))]
 compile_error!("Ahenobarbus only supports macOS for now.");
 
+mod agents;
 mod alert;
 mod balance;
 mod bars;
@@ -38,6 +39,7 @@ const HELP: &str = "
     aheno install            turn protection on, now and after every login
     aheno uninstall          turn it off, and undo the setup
     aheno guard              run the guard in this window, only watching
+    aheno apps               which apps may be paused as a last resort
 
   FOR AGENTS AND SCRIPTS
     aheno check [--json]     is there room for heavy work? go, careful or wait
@@ -57,11 +59,13 @@ const OPTIONS: &str = "
   aheno install
     --watch                  only watch and notify, never act
     --cpu-cap <percent>      notify when CPU stays above this (default: 75)
+    --max-agents <n>         more working at once is too many (default: 1 per 2 GB of memory)
+    --agents-only            never hold back your own builds and scripts
     --no-notify              no notifications
 
   aheno guard
     --enforce                really slow or pause heavy agent jobs, then undo it
-    --cpu-cap, --no-notify   as above
+    --cpu-cap, --max-agents, --agents-only, --no-notify   as above
     --pause-below <percent>  pause when less memory than this is free (default: 15)
     --min-mb <n>             a job this big counts as heavy (default: 200)
     --min-cpu <percent>      so does one using this much of a core (default: 50)
@@ -96,7 +100,9 @@ fn fail(msg: &str) -> ! {
 /// Takes `--name <number>` options from the front; returns what is left.
 fn options<'a>(mut a: &'a [String], known: &[&str], set: &mut dyn FnMut(&str, u64)) -> &'a [String] {
     while let Some(flag) = a.first().filter(|f| f.starts_with("--") && *f != "--") {
-        if ["--enforce", "--watch", "--no-notify", "--json"].contains(&flag.as_str()) && known.contains(&flag.as_str()) {
+        if ["--enforce", "--watch", "--no-notify", "--json", "--agents-only"].contains(&flag.as_str())
+            && known.contains(&flag.as_str())
+        {
             set(flag, 1);
             a = &a[1..];
             continue;
@@ -109,6 +115,51 @@ fn options<'a>(mut a: &'a [String], known: &[&str], set: &mut dyn FnMut(&str, u6
         a = &a[2..];
     }
     a.strip_prefix(&["--".to_string()][..]).unwrap_or(a)
+}
+
+/// `aheno apps`, `aheno apps allow Firefox`, `aheno apps forbid Firefox`
+fn apps(rest: &[String]) {
+    let mut allowed = guard::allowed_apps();
+    let sizes = guard::app_sizes(&mac::processes());
+    match rest {
+        [] => {
+            println!("\n  Apps by memory. None is ever paused unless you allow it.\n");
+            for (app, mem) in sizes.iter().filter(|(app, mem)| *mem >> 20 >= 100 || allowed.contains(app)).take(12) {
+                let note = if allowed.contains(app) { "may be paused" } else { "" };
+                println!("  {:>6} MB  {app:<28} {note}", mem >> 20);
+            }
+            return println!("\n  aheno apps allow <name>     let it be paused when memory runs out\n  aheno apps forbid <name>    take that back\n");
+        }
+        [verb, name @ ..] if !name.is_empty() && (verb == "allow" || verb == "forbid") => {
+            let name = name.join(" ");
+            // Pausing these would hide the desktop, or the agents and their windows.
+            const NEVER: &[&str] =
+                &["Finder", "Dock", "loginwindow", "SystemUIServer", "Terminal", "iTerm", "Claude", "ChatGPT", "Codex"];
+            if verb == "forbid" {
+                allowed.retain(|a| !a.eq_ignore_ascii_case(&name));
+            } else if let Err(e) = setup::need_person("apps allow") {
+                fail(&e.to_string());
+            } else if NEVER.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                fail(&format!("{name} is never paused, because you need it to fix things"));
+            } else {
+                let Some((app, _)) = sizes.iter().find(|(a, _)| a.eq_ignore_ascii_case(&name)) else {
+                    fail(&format!("{name} is not running. Open it first, then try again"))
+                };
+                if !allowed.contains(app) {
+                    allowed.push(app.clone());
+                }
+            }
+            let text: String = allowed.iter().map(|a| format!("{a}\n")).collect();
+            if let Err(e) = std::fs::create_dir_all(home()).and_then(|_| std::fs::write(home().join("apps"), text)) {
+                fail(&e.to_string());
+            }
+        }
+        _ => fail("try: aheno apps, aheno apps allow <name>, or aheno apps forbid <name>"),
+    }
+    println!(
+        "{}",
+        if allowed.is_empty() { "No app may be paused.".into() } else { format!("May be paused: {}", allowed.join(", ")) }
+    );
 }
 
 fn leftovers() {
@@ -174,6 +225,7 @@ fn main() {
         }
         Some("notify") => alert::test(),
         Some("leftovers") => leftovers(),
+        Some("apps") => apps(rest),
         Some("log") => {
             let text = std::fs::read_to_string(home().join("history.log")).unwrap_or_default();
             let lines: Vec<&str> = text.lines().collect();
@@ -197,9 +249,10 @@ fn main() {
                 fail(&e.to_string());
             }
             let (mut enforce, mut flags) = (true, vec![]);
-            options(rest, &["--watch", "--no-notify", "--cpu-cap"], &mut |k, n| match k {
+            options(rest, &["--watch", "--no-notify", "--cpu-cap", "--max-agents", "--agents-only"], &mut |k, n| match k {
                 "--watch" => enforce = false,
-                "--no-notify" => flags.push("--no-notify".to_string()),
+                "--no-notify" | "--agents-only" => flags.push(k.to_string()),
+                "--max-agents" => flags.extend([k.to_string(), n.max(1).to_string()]),
                 _ => flags.extend(["--cpu-cap".to_string(), n.clamp(1, 100).to_string()]),
             });
             if enforce {
@@ -249,15 +302,29 @@ fn main() {
                 min_mb: 200,
                 min_cpu: 50,
                 max_pause: Duration::from_secs(90),
+                max_agents: agents::default_max(),
+                locals: true,
             };
-            let known =
-                ["--enforce", "--no-notify", "--cpu-cap", "--only", "--pause-below", "--min-mb", "--min-cpu", "--max-pause"];
+            let known = [
+                "--enforce",
+                "--no-notify",
+                "--cpu-cap",
+                "--only",
+                "--pause-below",
+                "--min-mb",
+                "--min-cpu",
+                "--max-pause",
+                "--max-agents",
+                "--agents-only",
+            ];
             let extra = options(rest, &known, &mut |k, n| match k {
                 "--enforce" => o.enforce = true,
                 "--no-notify" => o.notify = false,
                 "--cpu-cap" => o.cpu_cap = n.clamp(1, 100) as u32,
                 "--only" => o.only = Some(n as i32),
                 "--pause-below" => o.pause_below = n.min(60) as i32,
+                "--max-agents" => o.max_agents = n.max(1) as usize,
+                "--agents-only" => o.locals = false,
                 "--min-mb" => o.min_mb = n,
                 "--min-cpu" => o.min_cpu = n,
                 _ => o.max_pause = Duration::from_secs(n),
