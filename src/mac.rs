@@ -1,0 +1,259 @@
+//! Everything we ask macOS: memory, swap, heat and processes. No root needed.
+use crate::policy::Vitals;
+use std::{collections::HashMap, ffi::CString, mem, ptr, sync::OnceLock};
+
+#[repr(C)]
+struct Timebase {
+    numer: u32,
+    denom: u32,
+}
+
+extern "C" {
+    fn notify_register_check(name: *const libc::c_char, token: *mut libc::c_int) -> u32;
+    fn notify_get_state(token: libc::c_int, state: *mut u64) -> u32;
+    static mach_task_self_: u32;
+    fn mach_host_self() -> u32;
+    fn host_processor_info(host: u32, flavor: libc::c_int, cpus: *mut u32, info: *mut *mut u32, count: *mut u32) -> libc::c_int;
+    fn vm_deallocate(task: u32, address: usize, size: usize) -> libc::c_int;
+    #[link_name = "mach_timebase_info"]
+    fn timebase_info(info: *mut Timebase) -> libc::c_int;
+}
+
+const SLOWED_FLAG: u32 = 0x10000; // PROC_FLAG_EXT_DARWINBG
+const PRIO_DARWIN_PROCESS: libc::c_int = 4;
+const PRIO_DARWIN_BG: libc::c_int = 0x1000;
+
+/// Identifies a process safely. macOS reuses pids, so a pid alone is not enough
+/// to be sure we signal the process we meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Id {
+    pub pid: i32,
+    pub start: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Proc {
+    pub id: Id,
+    pub ppid: i32,
+    pub uid: u32,
+    pub name: String,
+    pub stopped: bool,
+    /// Slowed from outside, by us or a tool like us. `taskpolicy -b` is different.
+    pub slowed: bool,
+    /// Physical footprint in bytes, the number Activity Monitor shows.
+    pub mem: u64,
+    /// Total CPU time used so far, in nanoseconds.
+    pub cpu_ns: u64,
+}
+
+fn sysctl<T: Copy>(name: &str) -> Option<T> {
+    let name = CString::new(name).ok()?;
+    let mut out = mem::MaybeUninit::<T>::zeroed();
+    let mut len = mem::size_of::<T>();
+    let rc = unsafe { libc::sysctlbyname(name.as_ptr(), out.as_mut_ptr().cast(), &mut len, ptr::null_mut(), 0) };
+    (rc == 0 && len == mem::size_of::<T>()).then(|| unsafe { out.assume_init() })
+}
+
+pub fn ram() -> u64 {
+    sysctl::<u64>("hw.memsize").unwrap_or(8 << 30)
+}
+
+/// 0 nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping.
+fn thermal() -> u64 {
+    static TOKEN: OnceLock<Option<i32>> = OnceLock::new();
+    let token = TOKEN.get_or_init(|| {
+        let name = CString::new("com.apple.system.thermalpressurelevel").unwrap();
+        let mut t = 0;
+        (unsafe { notify_register_check(name.as_ptr(), &mut t) } == 0).then_some(t)
+    });
+    let mut state = 0;
+    match token {
+        Some(t) if unsafe { notify_get_state(*t, &mut state) } == 0 => state,
+        _ => 0,
+    }
+}
+
+/// `AHENO_TEST_VITALS` points to a file holding "level free_pct swap_mb thermal".
+/// The tests use it to rehearse an emergency without causing one.
+pub fn vitals() -> Vitals {
+    if let Ok(path) = std::env::var("AHENO_TEST_VITALS") {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let n: Vec<u64> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        if let [level, free, swap, heat] = n[..] {
+            return Vitals { level: level as i32, free_pct: free as i32, swap_used: swap << 20, thermal: heat };
+        }
+    }
+    Vitals {
+        level: sysctl::<i32>("kern.memorystatus_vm_pressure_level").unwrap_or(1),
+        free_pct: sysctl::<i32>("kern.memorystatus_level").unwrap_or(100),
+        swap_used: sysctl::<libc::xsw_usage>("vm.swapusage").map_or(0, |s| s.xsu_used),
+        thermal: thermal(),
+    }
+}
+
+fn host() -> u32 {
+    static HOST: OnceLock<u32> = OnceLock::new();
+    *HOST.get_or_init(|| unsafe { mach_host_self() })
+}
+
+/// CPU time of each core since the Mac started: user, system, idle, nice.
+pub fn core_ticks() -> Vec<[u32; 4]> {
+    const PROCESSOR_CPU_LOAD_INFO: libc::c_int = 2;
+    let (mut cpus, mut info, mut count) = (0, ptr::null_mut(), 0);
+    unsafe {
+        if host_processor_info(host(), PROCESSOR_CPU_LOAD_INFO, &mut cpus, &mut info, &mut count) != 0 {
+            return vec![];
+        }
+        let all = std::slice::from_raw_parts(info, count as usize).chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+        vm_deallocate(mach_task_self_, info as usize, count as usize * 4);
+        all
+    }
+}
+
+/// CPU time of the whole Mac since it started: user, system, idle, nice.
+/// Added up from the cores, because macOS repeats an old total when asked
+/// often, which would look like 0%.
+pub fn cpu_ticks() -> [u32; 4] {
+    core_ticks().iter().fold([0; 4], |sum, core| std::array::from_fn(|i| u32::wrapping_add(sum[i], core[i])))
+}
+
+/// Percent of all cores together, between two readings.
+pub fn cpu_percent(before: [u32; 4], after: [u32; 4]) -> u32 {
+    if let Some(fake) = std::env::var("AHENO_TEST_CPU").ok().and_then(|s| s.parse().ok()) {
+        return fake;
+    }
+    share(before, after)
+}
+
+pub fn share(before: [u32; 4], after: [u32; 4]) -> u32 {
+    let d: Vec<u64> = (0..4).map(|i| after[i].wrapping_sub(before[i]) as u64).collect();
+    let all: u64 = d.iter().sum();
+    ((all - d[2]) * 100 / all.max(1)) as u32
+}
+
+fn bsdinfo(pid: i32) -> Option<libc::proc_bsdinfo> {
+    let mut info = mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+    (n == size).then(|| unsafe { info.assume_init() })
+}
+
+fn start_of(b: &libc::proc_bsdinfo) -> u64 {
+    b.pbi_start_tvsec * 1_000_000 + b.pbi_start_tvusec
+}
+
+pub fn id_of(pid: i32) -> Option<Id> {
+    bsdinfo(pid).map(|b| Id { pid, start: start_of(&b) })
+}
+
+fn usage(pid: i32) -> (u64, u64) {
+    static SCALE: OnceLock<(u64, u64)> = OnceLock::new();
+    let (numer, denom) = *SCALE.get_or_init(|| {
+        let mut t = Timebase { numer: 1, denom: 1 };
+        unsafe { timebase_info(&mut t) };
+        (t.numer as u64, t.denom.max(1) as u64)
+    });
+    let mut r = mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    let rc = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, r.as_mut_ptr().cast()) };
+    if rc != 0 {
+        return (0, 0);
+    }
+    let r = unsafe { r.assume_init() };
+    // Finished children count too, or a job made of many short commands looks idle.
+    let time = r.ri_user_time + r.ri_system_time + r.ri_child_user_time + r.ri_child_system_time;
+    (r.ri_phys_footprint, time * numer / denom)
+}
+
+/// Local time, for the history file.
+pub fn clock() -> String {
+    unsafe {
+        let now = libc::time(ptr::null_mut());
+        let mut tm = mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        let mut buf = [0 as libc::c_char; 32];
+        libc::strftime(buf.as_mut_ptr(), buf.len(), c"%Y-%m-%d %H:%M:%S".as_ptr(), &tm);
+        text(&buf)
+    }
+}
+
+fn text(raw: &[libc::c_char]) -> String {
+    let bytes: Vec<u8> = raw.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+pub fn processes() -> HashMap<i32, Proc> {
+    let mut pids = vec![0i32; 16384];
+    let bytes = (pids.len() * 4) as i32;
+    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(n.max(0) as usize);
+    let mut out = HashMap::new();
+    for pid in pids.into_iter().filter(|p| *p > 0) {
+        let Some(b) = bsdinfo(pid) else { continue };
+        let mut name = text(&b.pbi_name);
+        if name.is_empty() {
+            name = text(&b.pbi_comm);
+        }
+        let (mem, cpu_ns) = usage(pid);
+        out.insert(
+            pid,
+            Proc {
+                id: Id { pid, start: start_of(&b) },
+                ppid: b.pbi_ppid as i32,
+                uid: b.pbi_uid,
+                name,
+                stopped: b.pbi_status == libc::SSTOP,
+                slowed: b.pbi_flags & SLOWED_FLAG != 0,
+                mem,
+                cpu_ns,
+            },
+        );
+    }
+    out
+}
+
+/// Command line of a process. Empty if macOS will not tell us.
+pub fn args(pid: i32) -> Vec<String> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut len = buf.len();
+    let rc = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, ptr::null_mut(), 0) };
+    if rc != 0 || len < 4 {
+        return vec![];
+    }
+    let argc = i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]).max(0) as usize;
+    let rest = &buf[4..len];
+    let path_end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+    let args_at = rest[path_end..].iter().position(|b| *b != 0).map_or(rest.len(), |i| path_end + i);
+    rest[args_at..].split(|b| *b == 0).take(argc).map(|a| String::from_utf8_lossy(a).into_owned()).collect()
+}
+
+/// Full path of the program a process runs.
+pub fn path(pid: i32) -> String {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned()
+}
+
+/// Running background services: pid and launchd label.
+pub fn services() -> HashMap<i32, String> {
+    let out = std::process::Command::new("/bin/launchctl").arg("list").output();
+    String::from_utf8_lossy(&out.map(|o| o.stdout).unwrap_or_default())
+        .lines()
+        .filter_map(|l| {
+            let mut cols = l.split('\t');
+            Some((cols.next()?.parse().ok()?, cols.nth(1)?.to_string()))
+        })
+        .collect()
+}
+
+/// Moves a process to the slower, cooler cores, or back. Processes it starts
+/// afterwards inherit this.
+pub fn set_slow(id: Id, slow: bool) -> bool {
+    let value = if slow { PRIO_DARWIN_BG } else { 0 };
+    id_of(id.pid) == Some(id) && unsafe { libc::setpriority(PRIO_DARWIN_PROCESS, id.pid as libc::id_t, value) } == 0
+}
+
+/// Signals a process only if it is still the one we saw.
+pub fn signal(id: Id, sig: i32) -> bool {
+    id.pid > 1 && id_of(id.pid) == Some(id) && unsafe { libc::kill(id.pid, sig) } == 0
+}

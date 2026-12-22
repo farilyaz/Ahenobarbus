@@ -1,0 +1,25 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - name: Build for Apple silicon and Intel
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          lipo -create -output aheno target/{aarch64,x86_64}-apple-darwin/release/aheno
+          codesign --force --sign - aheno
+          ./aheno --version
+          tar czf aheno-macos.tar.gz aheno LICENSE README.md
+          shasum -a 256 aheno-macos.tar.gz > aheno-macos.tar.gz.sha256
+      - run: gh release create "$GITHUB_REF_NAME" aheno-macos.tar.gz aheno-macos.tar.gz.sha256 --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}

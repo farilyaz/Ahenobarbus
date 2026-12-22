@@ -1,0 +1,86 @@
+//! The safety net. A tiny helper process remembers what is
+//! paused or slowed. If the guard
+//! dies for any reason, even `kill -9`, the pipe closes and everything resumes.
+use crate::mac::{self, Id};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{self, BufRead, Write},
+    os::unix::process::CommandExt,
+    path::PathBuf,
+    process::{Child, ChildStdin, Command, Stdio},
+};
+
+fn file() -> PathBuf {
+    crate::home().join("paused")
+}
+
+fn parse(s: &str) -> Option<Id> {
+    let (pid, start) = s.split_once(' ')?;
+    Some(Id { pid: pid.parse().ok()?, start: start.parse().ok()? })
+}
+
+pub struct Keeper {
+    pipe: ChildStdin,
+    _child: Child,
+}
+
+impl Keeper {
+    pub fn start() -> io::Result<Self> {
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg("__keeper")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .process_group(0) // Ctrl-C in the guard's terminal must not reach it
+            .spawn()?;
+        Ok(Self { pipe: child.stdin.take().expect("piped"), _child: child })
+    }
+    /// Must succeed before anything is paused.
+    pub fn hold(&mut self, id: Id) -> io::Result<()> {
+        writeln!(self.pipe, "+{} {}", id.pid, id.start)
+    }
+    pub fn slow(&mut self, id: Id) -> io::Result<()> {
+        writeln!(self.pipe, "s{} {}", id.pid, id.start)
+    }
+    pub fn unslow(&mut self, id: Id) -> io::Result<()> {
+        writeln!(self.pipe, "n{} {}", id.pid, id.start)
+    }
+    pub fn free(&mut self, id: Id) -> io::Result<()> {
+        writeln!(self.pipe, "-{} {}", id.pid, id.start)
+    }
+}
+
+pub fn main() {
+    for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        unsafe { libc::signal(s, libc::SIG_IGN) };
+    }
+    let mut held: HashSet<Id> = HashSet::new();
+    let mut slowed: HashSet<Id> = HashSet::new();
+    for line in io::stdin().lock().lines().map_while(Result::ok) {
+        let Some(id) = line.get(1..).and_then(parse) else { continue };
+        match line.as_bytes()[0] {
+            b'+' => held.insert(id),
+            b'-' => held.remove(&id),
+            b's' => slowed.insert(id),
+            _ => slowed.remove(&id),
+        };
+        let list: String = held.union(&slowed).map(|i| format!("{} {}\n", i.pid, i.start)).collect();
+        let _ = fs::write(file(), list);
+    }
+    restore(held.union(&slowed).copied());
+    let _ = fs::remove_file(file());
+}
+
+fn restore(ids: impl Iterator<Item = Id>) -> usize {
+    ids.filter(|id| {
+        mac::set_slow(*id, false);
+        mac::signal(*id, libc::SIGCONT)
+    })
+    .count()
+}
+
+/// `aheno resume`: last resort if even the keeper was killed.
+pub fn resume_all() -> usize {
+    let list = fs::read_to_string(file()).unwrap_or_default();
+    restore(list.lines().filter_map(parse))
+}

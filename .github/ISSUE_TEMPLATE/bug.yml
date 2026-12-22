@@ -1,0 +1,20 @@
+name: Something went wrong
+description: A job was held back wrongly, was missed, or something broke
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Output of `aheno` and `aheno log`
+      description: Remove any names you do not want to share.
+      render: text
+  - type: input
+    attributes:
+      label: Your Mac, macOS version and `aheno --version`
+      placeholder: MacBook Air M2, 8 GB, macOS 26.1, aheno 0.1.0
+    validations:
+      required: true

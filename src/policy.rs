@@ -1,0 +1,234 @@
+//! The decisions, kept free of system calls so they can be tested exactly.
+use crate::mac::Id;
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Vitals {
+    pub level: i32,
+    pub free_pct: i32,
+    pub swap_used: u64,
+    pub thermal: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Health {
+    Calm,
+    Strained,
+    Danger,
+}
+
+/// What is wrong. Heat and memory need different cures: slowing a job cools the
+/// Mac, but only pausing it stops it from taking more memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    Nothing,
+    Heat,
+    Memory,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct State {
+    pub health: Health,
+    pub cause: Cause,
+    pub why: &'static str,
+}
+
+const FAST_SWAP: u64 = 768 << 20;
+/// Percent of memory free.
+pub const PAUSE_BELOW: i32 = 15;
+
+/// macOS reports memory "warning" (level 2) for hours on a small Mac that feels
+/// fine, so that level alone never counts as danger.
+pub fn assess(v: Vitals, swap_growth: u64, pause_below: i32) -> State {
+    let s = |health, cause, why| State { health, cause, why };
+    if v.level >= 4 {
+        s(Health::Danger, Cause::Memory, "macOS reports critical memory pressure")
+    } else if v.free_pct <= pause_below {
+        s(Health::Danger, Cause::Memory, "memory is running out")
+    } else if v.level >= 2 && swap_growth >= FAST_SWAP {
+        s(Health::Danger, Cause::Memory, "swap is growing fast")
+    } else if v.thermal >= 2 {
+        s(Health::Danger, Cause::Heat, "the Mac is overheating")
+    } else if v.thermal >= 1 {
+        s(Health::Strained, Cause::Heat, "getting warm")
+    } else if v.free_pct < pause_below + 10 || swap_growth >= FAST_SWAP / 3 {
+        s(Health::Strained, Cause::Memory, "memory is getting tight")
+    } else {
+        s(Health::Calm, Cause::Nothing, "fine")
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub id: Id,
+    pub paused_for: Option<Duration>,
+    /// Recently resumed or restored, so leave it alone for a while.
+    pub grace: bool,
+    pub slowed_for: Option<Duration>,
+    /// Using a lot of CPU, so slowing it would help.
+    pub hungry: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Slow(Id),
+    Restore(Id),
+    Pause(Id),
+    Resume(Id),
+    Wait,
+}
+
+/// One small step at a time. The oldest job always runs at full speed: on a busy
+/// Mac a slowed job can almost stop, and if every job were slowed none would
+/// finish and free its memory. No job is held back longer than `max_pause` at once.
+pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
+    let oldest = |paused: bool| jobs.iter().filter(|j| j.paused_for.is_some() == paused).min_by_key(|j| j.id.start);
+    let calm = state.health == Health::Calm;
+    let danger = state.health == Health::Danger;
+    if let Some(job) = oldest(true) {
+        if calm || oldest(false).is_none() {
+            return Action::Resume(job.id);
+        }
+        if let Some(late) = jobs.iter().find(|j| j.paused_for.is_some_and(|d| d >= max_pause)) {
+            return Action::Resume(late.id);
+        }
+    }
+    if calm {
+        let slowed = jobs.iter().filter(|j| j.slowed_for.is_some()).min_by_key(|j| j.id.start);
+        return slowed.map_or(Action::Wait, |j| Action::Restore(j.id));
+    }
+    let keep = oldest(false).map(|j| j.id);
+    let too_long = |j: &&Job| j.slowed_for.is_some_and(|d| d >= max_pause || Some(j.id) == keep) && j.paused_for.is_none();
+    if let Some(job) = jobs.iter().filter(too_long).min_by_key(|j| j.id.start) {
+        return Action::Restore(job.id);
+    }
+    if state.cause == Cause::Heat {
+        let next = jobs
+            .iter()
+            .filter(|j| j.hungry && !j.grace && j.slowed_for.is_none() && j.paused_for.is_none() && Some(j.id) != keep)
+            .max_by_key(|j| j.id.start);
+        if let Some(job) = next {
+            return Action::Slow(job.id);
+        }
+    }
+    if danger {
+        // Pausing something idle would not cool anything.
+        let helps = |j: &Job| state.cause != Cause::Heat || j.hungry || j.slowed_for.is_some();
+        let newest = jobs
+            .iter()
+            .filter(|j| helps(j))
+            .filter(|j| j.paused_for.is_none() && !j.grace && Some(j.id) != keep)
+            .max_by_key(|j| j.id.start);
+        if let Some(job) = newest {
+            return Action::Pause(job.id);
+        }
+    }
+    Action::Wait
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const MAX: Duration = Duration::from_secs(90);
+
+    fn job(n: u64, paused: Option<u64>) -> Job {
+        Job { id: id(n), paused_for: paused.map(Duration::from_secs), grace: false, slowed_for: None, hungry: true }
+    }
+    fn slowed(n: u64) -> Job {
+        Job { slowed_for: Some(Duration::from_secs(5)), ..job(n, None) }
+    }
+    fn id(n: u64) -> Id {
+        Id { pid: n as i32 + 100, start: n }
+    }
+    fn v(level: i32, free_pct: i32, thermal: u64) -> State {
+        assess(Vitals { level, free_pct, swap_used: 0, thermal }, 0, PAUSE_BELOW)
+    }
+    fn calm() -> State {
+        v(1, 80, 0)
+    }
+    fn full() -> State {
+        v(4, 5, 0)
+    }
+
+    #[test]
+    fn a_small_mac_at_warning_level_is_not_in_danger() {
+        assert_eq!(v(2, 40, 0).health, Health::Calm);
+    }
+    #[test]
+    fn each_real_danger_sign_counts() {
+        assert_eq!(v(4, 40, 0).health, Health::Danger);
+        assert_eq!(v(2, 10, 0).health, Health::Danger);
+        assert_eq!((v(1, 80, 2).health, v(1, 80, 2).cause), (Health::Danger, Cause::Heat));
+        let swapping = Vitals { level: 2, free_pct: 40, swap_used: 0, thermal: 0 };
+        assert_eq!(assess(swapping, 1 << 30, PAUSE_BELOW).health, Health::Danger);
+    }
+    #[test]
+    fn running_out_of_memory_matters_more_than_heat() {
+        assert_eq!(v(4, 5, 3).cause, Cause::Memory);
+    }
+    #[test]
+    fn low_memory_pauses_the_newest_and_keeps_the_oldest() {
+        let jobs = [job(1, None), job(3, None), job(2, None)];
+        assert_eq!(decide(full(), &jobs, MAX), Action::Pause(id(3)));
+    }
+    #[test]
+    fn never_pauses_the_only_job() {
+        assert_eq!(decide(full(), &[job(1, None)], MAX), Action::Wait);
+        assert_eq!(decide(full(), &[job(1, None), job(2, Some(5))], MAX), Action::Wait);
+        assert_eq!(decide(v(1, 80, 3), &[job(1, None)], MAX), Action::Wait);
+    }
+    #[test]
+    fn heat_slows_the_others_before_pausing_any() {
+        let hot = v(1, 80, 2);
+        assert_eq!(decide(hot, &[job(1, None), job(2, None), job(3, None)], MAX), Action::Slow(id(3)));
+        assert_eq!(decide(hot, &[job(1, None), job(2, None), slowed(3)], MAX), Action::Slow(id(2)));
+        assert_eq!(decide(hot, &[job(1, None), slowed(2), slowed(3)], MAX), Action::Pause(id(3)));
+    }
+    #[test]
+    fn the_oldest_job_is_always_at_full_speed() {
+        for state in [v(1, 80, 3), v(1, 80, 1), full()] {
+            assert_eq!(decide(state, &[slowed(1), slowed(2)], MAX), Action::Restore(id(1)));
+        }
+    }
+    #[test]
+    fn nothing_stays_slowed_too_long() {
+        let tired = Job { slowed_for: Some(Duration::from_secs(91)), ..job(2, None) };
+        assert_eq!(decide(v(1, 80, 2), &[job(1, None), tired], MAX), Action::Restore(id(2)));
+        let rested = Job { grace: true, ..job(2, None) };
+        assert_eq!(decide(v(1, 80, 2), &[job(1, None), rested], MAX), Action::Wait);
+    }
+    #[test]
+    fn heat_never_touches_an_idle_job() {
+        let idle = Job { hungry: false, ..job(2, None) };
+        assert_eq!(decide(v(1, 80, 3), &[job(1, None), idle], MAX), Action::Wait);
+    }
+    #[test]
+    fn warmth_leaves_the_oldest_job_at_full_speed() {
+        let warm = v(1, 80, 1);
+        assert_eq!(decide(warm, &[job(1, None), job(2, None)], MAX), Action::Slow(id(2)));
+        assert_eq!(decide(warm, &[job(1, None), slowed(2)], MAX), Action::Wait);
+    }
+    #[test]
+    fn tight_memory_neither_pauses_nor_resumes() {
+        let jobs = [job(1, None), job(2, None), job(3, Some(5))];
+        assert_eq!(decide(v(2, 20, 0), &jobs, MAX), Action::Wait);
+    }
+    #[test]
+    fn calm_resumes_first_then_restores_speed() {
+        let jobs = [slowed(1), job(3, Some(5)), job(2, Some(5))];
+        assert_eq!(decide(calm(), &jobs, MAX), Action::Resume(id(2)));
+        assert_eq!(decide(calm(), &[slowed(2), slowed(1)], MAX), Action::Restore(id(1)));
+        assert_eq!(decide(calm(), &[job(1, None)], MAX), Action::Wait);
+    }
+    #[test]
+    fn resumes_when_nothing_else_runs_or_the_wait_is_too_long() {
+        assert_eq!(decide(full(), &[job(2, Some(5))], MAX), Action::Resume(id(2)));
+        let jobs = [job(1, None), job(2, Some(5)), job(3, Some(91))];
+        assert_eq!(decide(full(), &jobs, MAX), Action::Resume(id(3)));
+    }
+    #[test]
+    fn grace_protects_a_job_that_just_resumed() {
+        let late = Job { grace: true, ..job(3, None) };
+        assert_eq!(decide(full(), &[job(1, None), job(2, None), late], MAX), Action::Pause(id(2)));
+    }
+}

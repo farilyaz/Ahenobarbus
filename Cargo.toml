@@ -1,0 +1,24 @@
+[package]
+name = "ahenobarbus"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Keeps your Mac responsive while many AI agents run"
+license = "MIT"
+repository = "https://github.com/farilyaz/Ahenobarbus"
+readme = "README.md"
+keywords = ["macos", "agents", "cpu", "memory", "cli"]
+categories = ["command-line-utilities"]
+exclude = ["assets", ".github"]
+
+[[bin]]
+name = "aheno"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
