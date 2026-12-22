@@ -139,6 +139,12 @@ The tests rehearse emergencies with made-up readings and `sleep` commands, so th
 cargo build --release && scripts/trial.py
 ```
 
+To watch the real guard hold back three small real jobs, and nothing else, for about a minute:
+
+```sh
+cargo build --release && scripts/live.py
+```
+
 `src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/queue.rs` handles turns, and `src/mac.rs` talks to macOS.
 
 ## The name
