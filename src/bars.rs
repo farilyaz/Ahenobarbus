@@ -1,7 +1,7 @@
-//! One bar for everything, so that the same picture always means the same thing.
-//! White is in use, dots are free, ┊ is the limit, and red is past the limit.
+//! Small animated bars, all the same width. Each takes a percentage and a frame
+//! number, so a frame can be drawn once for `status` or many times for `top`.
 
-pub const WIDTH: usize = 22;
+pub const WIDTH: usize = 26;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ink {
@@ -12,29 +12,107 @@ pub enum Ink {
 use Ink::*;
 
 pub type Cells = Vec<(char, Ink)>;
+fn at(percent: f32) -> usize {
+    ((percent.clamp(0.0, 100.0) / 100.0) * WIDTH as f32).round() as usize
+}
 
-/// Fills in steps of an eighth of a character.
-pub fn meter(percent: f32, limit: Option<u32>) -> Cells {
+fn cells(f: impl Fn(usize) -> (char, Ink)) -> Cells {
+    (0..WIDTH).map(f).collect()
+}
+
+/// Fills in steps of an eighth of a character. Anything past the cap is red.
+pub fn smooth(percent: f32, cap: u32) -> Cells {
     let eighths = (percent.clamp(0.0, 100.0) / 100.0 * (WIDTH * 8) as f32).round() as usize;
-    let limit = limit.map_or(WIDTH, |l| (l as usize * WIDTH + 50) / 100);
-    (0..WIDTH)
-        .map(|i| match eighths.saturating_sub(i * 8) {
-            0 if i == limit => ('┊', On),
+    let cap = at(cap as f32).min(WIDTH - 1);
+    cells(|i| {
+        let ink = if i >= cap { Alarm } else { On };
+        match eighths.saturating_sub(i * 8) {
+            0 if i == cap => ('┊', On),
             0 => ('·', Off),
-            n => (['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'][n.min(8) - 1], if i >= limit { Alarm } else { On }),
-        })
-        .collect()
+            n => (['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'][n.min(8) - 1], ink),
+        }
+    })
+}
+
+pub fn fade(percent: f32, _: usize) -> Cells {
+    let end = at(percent);
+    cells(|i| match end.checked_sub(i + 1) {
+        None => ('·', Off),
+        Some(back) => (['░', '▒', '▓', '█'][back.min(3)], On),
+    })
+}
+
+/// A tank that fills up. The surface moves, the level is the number.
+pub fn water(percent: f32, frame: usize) -> Cells {
+    let t = frame as f32 * 0.12;
+    cells(|i| {
+        let x = i as f32;
+        let wave = (x * 0.55 - t).sin() * 0.8 + (x * 0.23 + t * 0.6).sin() * 0.5;
+        (level(percent / 100.0 * 8.0 + wave), On)
+    })
+}
+
+fn level(height: f32) -> char {
+    ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(height.round() as i32).clamp(1, 8) as usize - 1]
 }
 
 /// The latest readings, newest on the right.
-pub fn history(past: &[u32], limit: u32) -> Cells {
-    let level = |n: u32| ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(n as usize * 8 / 100).min(7)];
-    (0..WIDTH)
-        .map(|i| match (past.len() + i).checked_sub(WIDTH) {
-            None => ('·', Off),
-            Some(n) => (level(past[n]), if past[n] > limit { Alarm } else { On }),
-        })
-        .collect()
+pub fn history(past: &[u32], cap: u32) -> Cells {
+    cells(|i| match (past.len() + i).checked_sub(WIDTH) {
+        None => ('·', Off),
+        Some(n) => (level(past[n] as f32 / 12.5), if past[n] > cap { Alarm } else { On }),
+    })
+}
+
+/// One light per core, lit while that core is busy.
+pub fn lights(cores: &[u32]) -> Cells {
+    let gap = (WIDTH / cores.len().max(1)).max(1);
+    cells(|i| match cores.get(i / gap) {
+        Some(busy) if i % gap == gap - 1 => {
+            if *busy >= 50 {
+                ('●', On)
+            } else {
+                ('○', Off)
+            }
+        }
+        _ => ('─', Off),
+    })
+}
+
+/// Burns towards the bomb as macOS reports more heat, from 0 to 4.
+pub fn fuse(heat: u64, frame: usize) -> Cells {
+    if heat >= 4 {
+        return format!("{:^WIDTH$}", if frame / 4 % 2 == 0 { "*  · boom ·  *" } else { "·  * boom *  ·" })
+            .chars()
+            .map(|c| (c, Alarm))
+            .collect();
+    }
+    let spark = [0, 8, 16, 22][heat as usize];
+    let ink = if heat >= 2 { Alarm } else { On };
+    cells(|i| {
+        if i == WIDTH - 1 {
+            ('●', ink)
+        } else if heat == 0 || i > spark {
+            ('─', Off)
+        } else if i == spark {
+            (['+', 'x', '*'][frame / 2 % 3], ink)
+        } else {
+            (' ', Off)
+        }
+    })
+}
+
+/// Every job is a train, so jobs can be compared at a glance. More CPU makes it
+/// longer. Even an idle job shows its engine.
+pub fn train(percent: f32, frame: usize) -> Cells {
+    let end = at(percent).max(3);
+    let car: Vec<char> = if frame / 3 % 2 == 0 { "-]••[" } else { "-]oo[" }.chars().collect();
+    cells(|i| match end.checked_sub(i + 1) {
+        None => ('─', Off),
+        Some(back @ 0..=2) => (['>', '#', '#'][back], On),
+        Some(3) => ('[', On),
+        Some(back) => (car[(back - 4) % car.len()], On),
+    })
 }
 
 #[cfg(test)]
@@ -43,17 +121,32 @@ mod tests {
 
     #[test]
     fn every_bar_keeps_its_width() {
-        for p in 0..=120 {
-            assert_eq!(meter(p as f32, Some(75)).len(), WIDTH);
-            assert_eq!(meter(p as f32, None).len(), WIDTH);
+        for frame in 0..40 {
+            for n in 0..=11 {
+                let p = n as f32 * 10.0;
+                for bar in [train, fade, water] {
+                    assert_eq!(bar(p, frame).len(), WIDTH);
+                }
+                assert_eq!(smooth(p, 75).len(), WIDTH);
+            }
+            for heat in 0..5 {
+                assert_eq!(fuse(heat, frame).len(), WIDTH);
+            }
         }
-        for n in [0, 1, 26, 40] {
+        for n in [0, 1, 8, 10, 14, 32] {
+            assert_eq!(lights(&vec![60; n]).len(), WIDTH);
             assert_eq!(history(&vec![60; n], 75).len(), WIDTH);
         }
     }
     #[test]
-    fn red_starts_at_the_limit() {
-        let red = |p, limit| meter(p, limit).iter().filter(|c| c.1 == Alarm).count();
-        assert_eq!((red(75.0, Some(75)), red(100.0, Some(75)), red(100.0, None)), (0, WIDTH - 17, 0));
+    fn every_job_shows_a_train() {
+        let text = |p| train(p, 0).iter().map(|c| c.0).collect::<String>();
+        assert!(text(0.0).starts_with("##>───"));
+        assert!(text(50.0).contains("[••]-[##>──"), "{}", text(50.0));
+    }
+    #[test]
+    fn red_starts_at_the_cap() {
+        let red = |p| smooth(p, 75).iter().filter(|c| c.1 == Alarm && c.0 == '█').count();
+        assert_eq!((red(70.0), red(100.0)), (0, WIDTH - 20));
     }
 }

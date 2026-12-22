@@ -43,7 +43,7 @@ aheno          # once
 aheno top      # live
 ```
 
-Every bar reads the same way: white is in use, `┊` is the limit, and red is past it. Each job says whether it is working, slowed, paused or idle, and its CPU is a share of the whole Mac, so jobs add up to the CPU line. Jobs with the same name are joined, as in `runner.py ×5`.
+The part of the CPU bar over your cap turns red, water rises as memory fills, and the fuse burns towards the bomb as your Mac heats up. Every job is a train: more CPU makes it longer, slowed ones crawl, and paused ones stand still. A job's CPU is its share of the whole Mac. Jobs with the same name are joined, as in `runner.py ×5`.
 
 **Protect it while agents work**
 

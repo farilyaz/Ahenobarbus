@@ -18,7 +18,7 @@ use std::{
 };
 
 pub const CPU_CAP: u32 = 75;
-const LABEL: usize = 20;
+const LABEL: usize = 18;
 /// Enough to look alive, and cheap enough not to add heat.
 const FRAME: Duration = Duration::from_millis(120);
 
@@ -106,19 +106,12 @@ struct Row {
 }
 
 impl Row {
-    fn state(&self, frame: usize, live: bool, p: Paint) -> String {
-        let spin = |pace: usize| {
-            if live {
-                ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'][frame / pace % 10]
-            } else {
-                '●'
-            }
-        };
+    fn state(&self, p: Paint) -> String {
         match self.state {
-            State::Working if self.cpu < 1.0 => p.dim("· idle"),
-            State::Working => format!("{} working", spin(1)),
-            State::Slowed => p.health(Health::Strained, &format!("{} slowed", spin(4))),
-            State::Paused => p.health(Health::Strained, "‖ paused"),
+            State::Working if self.cpu < 1.0 => p.dim("idle"),
+            State::Working => "working".into(),
+            State::Slowed => p.health(Health::Strained, "slowed"),
+            State::Paused => p.health(Health::Strained, "paused"),
         }
     }
 }
@@ -164,48 +157,38 @@ struct View {
 
 fn draw(v: &View, frame: usize, p: Paint) -> String {
     let now = policy::assess(v.vitals, 0, policy::PAUSE_BELOW);
-    let live = !v.past.is_empty();
     let line = |label: &str, cells: Cells, value: &str, note: &str| {
         format!("  {}  {} {value:>6}  {note}", p.dim(&clean(label, LABEL)), paint(p, &cells)).trim_end().to_string()
     };
-    let heat = v.vitals.thermal.min(4) as usize;
+    let heat = ["normal", "warm", "hot", "v. hot", "max"][v.vitals.thermal.min(4) as usize];
     let busy = v.cores.iter().filter(|c| **c >= 50).count();
     let swap = v.vitals.swap_used as f32 * 100.0 / v.ram.max(1) as f32;
-    let full = 100 - policy::PAUSE_BELOW as u32;
+    let cap = format!("cap {}%", v.cap);
+    let cap = if v.cpu.round() as u32 > v.cap { p.health(Health::Danger, &format!("over {cap}")) } else { p.dim(&cap) };
     let mut lines = vec![
         String::new(),
         format!("  {}  {}", p.bold(&clean("ahenobarbus", LABEL)), p.health(now.health, now.why)),
         String::new(),
-        format!("  {}", p.bold("your mac")),
-        line(
-            "cpu",
-            bars::meter(v.cpu, Some(v.cap)),
-            &format!("{:.0}%", v.cpu),
-            &p.dim(&format!("{busy} of {} cores busy", v.cores.len())),
-        ),
+        line("cpu", bars::smooth(v.cpu, v.cap), &format!("{:.0}%", v.cpu), &cap),
     ];
-    if live {
-        lines.push(line(&format!("cpu, last {WIDTH}s"), bars::history(&v.past, v.cap), "", ""));
+    if !v.past.is_empty() {
+        lines.push(line("", bars::history(&v.past, v.cap), "", &p.dim(&format!("last {WIDTH} seconds"))));
     }
     lines.extend([
-        line("memory", bars::meter(v.used, Some(full)), &format!("{:.0}%", v.used), &p.dim(&format!("of {}", size(v.ram)))),
-        line("swap", bars::meter(swap, None), &size(v.vitals.swap_used), &p.dim("memory kept on disk")),
-        line(
-            "heat",
-            bars::meter([8.0, 35.0, 65.0, 85.0, 100.0][heat], Some(50)),
-            ["normal", "warm", "hot", "v. hot", "max"][heat],
-            "",
-        ),
+        line("cores", bars::lights(&v.cores), &format!("{busy}/{}", v.cores.len()), &p.dim("busy")),
+        line("memory", bars::water(v.used, frame), &format!("{:.0}%", v.used), &p.dim(&format!("of {}", size(v.ram)))),
+        line("swap", bars::fade(swap, frame), &size(v.vitals.swap_used), ""),
+        line("heat", bars::fuse(v.vitals.thermal, frame), heat, ""),
         String::new(),
     ]);
-    if v.rows.is_empty() {
-        lines.push(format!("  {}  {}", p.bold(&clean("agent jobs", LABEL)), p.dim("none right now")));
-    } else {
-        let head = format!("{:WIDTH$} {:>6}  {:>7}  {:<5}  state", "", "cpu", "memory", "pid");
-        lines.push(format!("  {}  {}", p.bold(&clean("agent jobs", LABEL)), p.dim(&head)));
-    }
     for r in &v.rows {
-        let mut cells = bars::meter(r.cpu, None);
+        // Same train for every job. Slowed ones move slower, paused ones stand still.
+        let pace = match r.state {
+            State::Working => frame,
+            State::Slowed => frame / 4,
+            State::Paused => 0,
+        };
+        let mut cells = bars::train(r.cpu, pace);
         if r.state == State::Paused {
             cells.iter_mut().for_each(|c| c.1 = Ink::Off);
         }
@@ -213,7 +196,7 @@ fn draw(v: &View, frame: usize, p: Paint) -> String {
             1 => (r.name.clone(), r.pid.to_string()),
             n => (format!("{} ×{n}", clean(&r.name, LABEL - 4).trim_end()), "–".into()),
         };
-        let note = format!("{}  {}", p.dim(&format!("{:>7}  {pid:<5}", size(r.mem))), r.state(frame, live, p));
+        let note = format!("{}  {}", p.dim(&format!("{:>7}  {pid:<5}", size(r.mem))), r.state(p));
         lines.push(line(&name, cells, &format!("{:.0}%", r.cpu), &note));
     }
     if v.hidden > 0 {
@@ -224,7 +207,10 @@ fn draw(v: &View, frame: usize, p: Paint) -> String {
         n => format!("{n} agent{} using {}", if n == 1 { "" } else { "s" }, size(v.agent_mem)),
     };
     lines.push(String::new());
-    lines.push(format!("  {}", p.dim(&format!("{agents}  ·  guard {}  ·  ┊ limit", v.guard))));
+    lines.push(format!(
+        "  {}",
+        p.dim(&format!("{agents}  ·  guard {}{}", v.guard, if v.rows.is_empty() { "  ·  no jobs" } else { "" }))
+    ));
     lines.push(String::new());
     lines.join("\n")
 }
@@ -467,7 +453,8 @@ mod tests {
         let text = draw(&view(), 0, Paint(false));
         assert!(!text.contains('\x1b'));
         assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
-        for part in ["91%", "6 of 8 cores", "49%", "hot", "1 agent using 600 MB", "22%", "1.2 GB", "slowed", "and 2 smaller", "…"]
+        for part in
+            ["91%", "over cap 75%", "6/8", "49%", "hot", "1 agent using 600 MB", "22%", "1.2 GB", "slowed", "and 2 smaller", "…"]
         {
             assert!(text.contains(part), "missing {part}:\n{text}");
         }
