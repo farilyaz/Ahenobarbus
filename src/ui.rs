@@ -18,7 +18,7 @@ use std::{
 };
 
 pub const CPU_CAP: u32 = 75;
-const LABEL: usize = 18;
+const LABEL: usize = 20;
 /// Enough to look alive, and cheap enough not to add heat.
 const FRAME: Duration = Duration::from_millis(120);
 
@@ -85,14 +85,64 @@ fn paint(p: Paint, cells: &Cells) -> String {
     cells.chunk_by(|a, b| a.1 == b.1).map(run).collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum State {
+    Working,
+    Slowed,
+    Paused,
+}
+
+/// A job, or several with the same name in the same state.
 #[derive(Clone)]
 struct Row {
     name: String,
     pid: i32,
-    /// 100 is one full core, as in Activity Monitor.
+    start: u64,
+    count: usize,
+    /// Percent of the whole Mac, so jobs add up to the CPU line.
     cpu: f32,
     mem: u64,
-    note: &'static str,
+    state: State,
+}
+
+impl Row {
+    fn state(&self, frame: usize, live: bool, p: Paint) -> String {
+        let spin = |pace: usize| {
+            if live {
+                ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'][frame / pace % 10]
+            } else {
+                '●'
+            }
+        };
+        match self.state {
+            State::Working if self.cpu < 1.0 => p.dim("· idle"),
+            State::Working => format!("{} working", spin(1)),
+            State::Slowed => p.health(Health::Strained, &format!("{} slowed", spin(4))),
+            State::Paused => p.health(Health::Strained, "‖ paused"),
+        }
+    }
+}
+
+/// Joins jobs that only differ in number. Oldest first within each state, so
+/// rows stay in place while their numbers change.
+fn group(jobs: Vec<Row>, limit: usize) -> (Vec<Row>, usize) {
+    let mut rows: Vec<Row> = vec![];
+    for j in jobs {
+        match rows.iter_mut().find(|r| r.name == j.name && r.state == j.state) {
+            Some(r) => {
+                r.count += 1;
+                r.cpu += j.cpu;
+                r.mem += j.mem;
+                (r.start, r.pid) = (r.start, r.pid).min((j.start, j.pid));
+            }
+            None => rows.push(j),
+        }
+    }
+    rows.sort_by_key(|r| std::cmp::Reverse((r.cpu * 80.0) as u64 + (r.mem >> 20)));
+    let hidden = rows.iter().skip(limit).map(|r| r.count).sum();
+    rows.truncate(limit);
+    rows.sort_by_key(|r| (r.state, r.start, r.pid));
+    (rows, hidden)
 }
 
 #[derive(Clone)]
@@ -108,69 +158,73 @@ struct View {
     agents: usize,
     agent_mem: u64,
     rows: Vec<Row>,
-    /// Paused jobs that are not listed.
+    /// Smaller jobs that are not listed.
     hidden: usize,
 }
 
 fn draw(v: &View, frame: usize, p: Paint) -> String {
     let now = policy::assess(v.vitals, 0, policy::PAUSE_BELOW);
-    let line = |label: &str, cells: Cells, value: String, note: String| {
+    let live = !v.past.is_empty();
+    let line = |label: &str, cells: Cells, value: &str, note: &str| {
         format!("  {}  {} {value:>6}  {note}", p.dim(&clean(label, LABEL)), paint(p, &cells)).trim_end().to_string()
     };
-    let heat = ["normal", "warm", "hot", "v. hot", "max"][v.vitals.thermal.min(4) as usize];
+    let heat = v.vitals.thermal.min(4) as usize;
     let busy = v.cores.iter().filter(|c| **c >= 50).count();
     let swap = v.vitals.swap_used as f32 * 100.0 / v.ram.max(1) as f32;
-    let cap = format!("cap {}%", v.cap);
+    let full = 100 - policy::PAUSE_BELOW as u32;
     let mut lines = vec![
         String::new(),
         format!("  {}  {}", p.bold(&clean("ahenobarbus", LABEL)), p.health(now.health, now.why)),
         String::new(),
+        format!("  {}", p.bold("your mac")),
         line(
             "cpu",
-            bars::smooth(v.cpu, v.cap),
-            format!("{:.0}%", v.cpu),
-            if v.cpu.round() as u32 > v.cap { p.health(Health::Danger, &format!("over {cap}")) } else { p.dim(&cap) },
+            bars::meter(v.cpu, Some(v.cap)),
+            &format!("{:.0}%", v.cpu),
+            &p.dim(&format!("{busy} of {} cores busy", v.cores.len())),
         ),
-        line("cores", bars::lights(&v.cores), format!("{busy}/{}", v.cores.len()), p.dim("busy")),
-        line("memory", bars::water(v.used, frame), format!("{:.0}%", v.used), p.dim(&format!("of {}", size(v.ram)))),
-        line("swap", bars::fade(swap, frame), size(v.vitals.swap_used), String::new()),
-        line("heat", bars::fuse(v.vitals.thermal, frame), heat.into(), String::new()),
     ];
-    if !v.past.is_empty() {
-        lines.insert(4, line("", bars::history(&v.past, v.cap), String::new(), p.dim("last 26 seconds")));
+    if live {
+        lines.push(line(&format!("cpu, last {WIDTH}s"), bars::history(&v.past, v.cap), "", ""));
     }
-    lines.push(String::new());
+    lines.extend([
+        line("memory", bars::meter(v.used, Some(full)), &format!("{:.0}%", v.used), &p.dim(&format!("of {}", size(v.ram)))),
+        line("swap", bars::meter(swap, None), &size(v.vitals.swap_used), &p.dim("memory kept on disk")),
+        line(
+            "heat",
+            bars::meter([8.0, 35.0, 65.0, 85.0, 100.0][heat], Some(50)),
+            ["normal", "warm", "hot", "v. hot", "max"][heat],
+            "",
+        ),
+        String::new(),
+    ]);
+    if v.rows.is_empty() {
+        lines.push(format!("  {}  {}", p.bold(&clean("agent jobs", LABEL)), p.dim("none right now")));
+    } else {
+        let head = format!("{:WIDTH$} {:>6}  {:>7}  {:<5}  state", "", "cpu", "memory", "pid");
+        lines.push(format!("  {}  {}", p.bold(&clean("agent jobs", LABEL)), p.dim(&head)));
+    }
     for r in &v.rows {
-        // Motion means something: slowed jobs crawl, and paused ones stand still.
-        let pace = match r.note {
-            "paused" => 0,
-            "slowed" => frame / 4,
-            _ => frame,
-        };
-        let mut cells = bars::JOBS[r.pid as usize % bars::JOBS.len()](r.cpu, pace);
-        if r.note == "paused" {
+        let mut cells = bars::meter(r.cpu, None);
+        if r.state == State::Paused {
             cells.iter_mut().for_each(|c| c.1 = Ink::Off);
         }
-        let mut note = p.dim(&format!("{:>7}  {:<5}", size(r.mem), r.pid));
-        if !r.note.is_empty() {
-            note += &format!("  {}", p.health(Health::Strained, r.note));
-        }
-        lines.push(line(&r.name, cells, format!("{:.0}%", r.cpu), note));
+        let (name, pid) = match r.count {
+            1 => (r.name.clone(), r.pid.to_string()),
+            n => (format!("{} ×{n}", clean(&r.name, LABEL - 4).trim_end()), "–".into()),
+        };
+        let note = format!("{}  {}", p.dim(&format!("{:>7}  {pid:<5}", size(r.mem))), r.state(frame, live, p));
+        lines.push(line(&name, cells, &format!("{:.0}%", r.cpu), &note));
     }
     if v.hidden > 0 {
-        lines.push(format!("  {}", p.dim(&format!("{:LABEL$}  and {} more paused", "", v.hidden))));
-    }
-    if !v.rows.is_empty() {
-        lines.push(String::new());
+        lines.push(format!("  {}", p.dim(&format!("and {} smaller", v.hidden))));
     }
     let agents = match v.agents {
         0 => "no agents running".into(),
         n => format!("{n} agent{} using {}", if n == 1 { "" } else { "s" }, size(v.agent_mem)),
     };
-    lines.push(format!(
-        "  {}",
-        p.dim(&format!("guard {}  ·  {agents}{}", v.guard, if v.rows.is_empty() { "  ·  no jobs" } else { "" }))
-    ));
+    lines.push(String::new());
+    lines.push(format!("  {}", p.dim(&format!("{agents}  ·  guard {}  ·  ┊ limit", v.guard))));
     lines.push(String::new());
     lines.join("\n")
 }
@@ -202,34 +256,25 @@ fn look(gap: Duration, services: &HashSet<i32>, limit: usize) -> View {
     let find = |t: &jobs::Table| jobs::find(t, None, services, std::process::id() as i32, uid, &mac::args, &crate::is_queued);
     let (before, ticks, cores, start) = (find(&mac::processes()), mac::cpu_ticks(), mac::core_ticks(), Instant::now());
     thread::sleep(gap);
-    let cores = cores.iter().zip(mac::core_ticks()).map(|(a, b)| mac::share(*a, b)).collect();
+    let cores: Vec<u32> = cores.iter().zip(mac::core_ticks()).map(|(a, b)| mac::share(*a, b)).collect();
     let table = mac::processes();
     let (cpu, nanos) = (mac::cpu_percent(ticks, mac::cpu_ticks()), start.elapsed().as_nanos().max(1) as u64);
-    let mut rows: Vec<Row> = find(&table)
+    let whole = nanos * cores.len().max(1) as u64;
+    let mut found: Vec<Row> = find(&table)
         .into_iter()
         .map(|w| {
             let old = before.iter().find(|b| b.id == w.id).map_or(w.cpu_ns, |b| b.cpu_ns);
-            let note = match table.get(&w.id.pid) {
-                Some(p) if p.stopped => "paused",
-                Some(p) if p.slowed => "slowed",
-                _ => "",
+            let state = match table.get(&w.id.pid) {
+                Some(p) if p.stopped => State::Paused,
+                Some(p) if p.slowed => State::Slowed,
+                _ => State::Working,
             };
-            Row { name: w.name, pid: w.id.pid, cpu: (w.cpu_ns.saturating_sub(old) * 100 / nanos) as f32, mem: w.mem, note }
+            let cpu = w.cpu_ns.saturating_sub(old) as f32 * 100.0 / whole as f32;
+            Row { name: w.name, pid: w.id.pid, start: w.id.start, count: 1, cpu: cpu.min(100.0), mem: w.mem, state }
         })
         .collect();
-    // Heaviest first: a full core counts about as much as 1 GB.
-    rows.sort_by_key(|r| std::cmp::Reverse(r.cpu as u64 * 10 + (r.mem >> 20)));
-    rows.retain(|r| r.cpu >= 1.0 || r.mem >> 20 >= 20 || !r.note.is_empty());
-    // A few paused jobs are news, a long list of them is noise.
-    let (mut seen, mut hidden) = (0, 0);
-    rows.retain(|r| {
-        let paused = r.note == "paused";
-        seen += paused as usize;
-        let hide = paused && seen > 3;
-        hidden += hide as usize;
-        !hide
-    });
-    rows.truncate(limit);
+    found.retain(|r| r.cpu >= 1.0 || r.mem >> 20 >= 20 || r.state != State::Working);
+    let (rows, hidden) = group(found, limit);
     let kids = jobs::children(&table);
     let agents: Vec<_> = table.values().filter(|p| jobs::is_agent(p)).collect();
     let all: HashSet<i32> = agents.iter().flat_map(|p| jobs::tree(p.id.pid, &kids)).collect();
@@ -263,39 +308,34 @@ extern "C" fn quit(_: i32) {
 /// A made-up busy half minute, to see what everything looks like.
 fn demo(second: usize) -> View {
     let s = second % 26;
-    let cpu = [9, 12, 31, 38, 57, 63, 88, 97, 100, 100, 99, 92, 81, 70, 66, 61, 58, 55, 52, 60, 63, 66, 48, 30, 18, 10][s];
     let used = [41, 42, 45, 49, 54, 59, 64, 69, 74, 79, 83, 86, 87, 84, 81, 78, 75, 72, 70, 71, 72, 70, 62, 54, 47, 42][s];
     let thermal = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][s];
-    let job = |name: &str,
-               pid,
-               mb: u64,
-               cpu: usize,
-               run: std::ops::Range<usize>,
-               slow: std::ops::Range<usize>,
-               pause: std::ops::Range<usize>| {
-        let note = if pause.contains(&s) {
-            "paused"
-        } else if slow.contains(&s) {
-            "slowed"
-        } else {
-            ""
+    // Each job: name, pid, memory, CPU, and the seconds it runs, is slowed and is paused.
+    type Span = std::ops::Range<usize>;
+    let jobs: [(&str, i32, u64, usize, Span, Span, Span); 4] = [
+        ("cargo test", 4122, 610, 30, 1..24, 0..0, 0..0),
+        ("train.py", 4189, 940, 26, 3..23, 9..19, 0..0),
+        ("pytest", 4202, 420, 19, 5..23, 8..18, 0..0),
+        ("vitest", 4215, 380, 17, 6..22, 7..18, 11..17),
+    ];
+    let row = |(name, pid, mb, cpu, run, slow, pause): (&str, i32, u64, usize, Span, Span, Span)| {
+        let (state, cpu) = match () {
+            _ if pause.contains(&s) => (State::Paused, 0),
+            _ if slow.contains(&s) => (State::Slowed, cpu / 4),
+            _ => (State::Working, cpu + (s * 7 + pid as usize) % 4),
         };
-        let cpu = match note {
-            "paused" => 0,
-            "slowed" => cpu / 4,
-            _ => cpu + (s * 7 + pid as usize) % 9,
-        };
-        run.contains(&s).then(|| Row { name: name.into(), pid, cpu: cpu as f32, mem: mb << 20, note })
+        run.contains(&s).then(|| Row {
+            name: name.into(),
+            pid,
+            start: pid as u64,
+            count: 1,
+            cpu: cpu as f32,
+            mem: mb << 20,
+            state,
+        })
     };
-    let rows: Vec<Row> = [
-        job("cargo test", 4122, 610, 84, 1..24, 0..0, 0..0),
-        job("train.py", 4189, 940, 78, 3..23, 9..19, 0..0),
-        job("pytest", 4202, 420, 71, 5..23, 8..18, 0..0),
-        job("vitest", 4215, 380, 66, 6..22, 7..18, 11..17),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let (rows, hidden) = group(jobs.into_iter().filter_map(row).collect(), 8);
+    let cpu = (rows.iter().map(|r| r.cpu).sum::<f32>() as i32 + 6 + s as i32 % 4).min(100);
     View {
         vitals: policy::Vitals { level: 1, free_pct: 100 - used, swap_used: (used as u64) << 24, thermal },
         cpu: cpu as f32,
@@ -304,11 +344,11 @@ fn demo(second: usize) -> View {
         past: vec![],
         cap: CPU_CAP,
         ram: 8 << 30,
-        guard: "on (demo, nothing here is real)",
+        guard: "on (demo data)",
         agents: 4,
         agent_mem: rows.iter().map(|r| r.mem).sum::<u64>() + (700 << 20),
         rows,
-        hidden: 0,
+        hidden,
     }
 }
 
@@ -380,7 +420,7 @@ fn glide(from: Option<&View>, to: &View, past: &[u32]) -> View {
         v.cpu = ease(old.cpu, to.cpu);
         v.used = ease(old.used, to.used);
         for r in &mut v.rows {
-            if let Some(o) = old.rows.iter().find(|o| o.pid == r.pid) {
+            if let Some(o) = old.rows.iter().find(|o| (o.pid, &o.name) == (r.pid, &r.name)) {
                 r.cpu = ease(o.cpu, r.cpu);
             }
         }
@@ -402,6 +442,9 @@ fn rows() -> usize {
 mod tests {
     use super::*;
 
+    fn row(name: &str, pid: i32, state: State) -> Row {
+        Row { name: name.into(), pid, start: pid as u64, count: 1, cpu: 22.0, mem: 1200 << 20, state }
+    }
     fn view() -> View {
         View {
             vitals: policy::Vitals { level: 1, free_pct: 51, swap_used: 4 << 30, thermal: 2 },
@@ -414,13 +457,7 @@ mod tests {
             guard: "on",
             agents: 1,
             agent_mem: 600 << 20,
-            rows: vec![Row {
-                name: "a-really-long-script-name-that-never-ends.py".into(),
-                pid: 99999,
-                cpu: 180.0,
-                mem: 83 << 20,
-                note: "slowed",
-            }],
+            rows: vec![row("a-really-long-script-name-that-never-ends.py", 99999, State::Slowed)],
             hidden: 2,
         }
     }
@@ -430,7 +467,8 @@ mod tests {
         let text = draw(&view(), 0, Paint(false));
         assert!(!text.contains('\x1b'));
         assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
-        for part in ["over cap 75%", "6/8", "49%", "hot", "1 agent using 600 MB", "180%", "slowed", "…"] {
+        for part in ["91%", "6 of 8 cores", "49%", "hot", "1 agent using 600 MB", "22%", "1.2 GB", "slowed", "and 2 smaller", "…"]
+        {
             assert!(text.contains(part), "missing {part}:\n{text}");
         }
     }
@@ -443,10 +481,20 @@ mod tests {
         for s in 0..26 {
             let v = demo(s);
             let now = policy::assess(v.vitals, 0, policy::PAUSE_BELOW);
-            let held = v.rows.iter().any(|r| !r.note.is_empty());
+            let held = v.rows.iter().any(|r| r.state != State::Working);
             assert!(now.health != Health::Danger || held, "second {s}");
-            assert!(v.rows.first().is_none_or(|oldest| oldest.note.is_empty()));
+            assert!(v.rows.first().is_none_or(|oldest| oldest.state == State::Working));
         }
+    }
+    #[test]
+    fn same_jobs_are_joined_and_rows_keep_their_order() {
+        use State::*;
+        let jobs = vec![row("b", 5, Paused), row("a", 9, Working), row("b", 4, Paused), row("b", 7, Working)];
+        let (rows, hidden) = group(jobs.clone(), 8);
+        let seen: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.pid, r.count, r.state)).collect();
+        assert_eq!(seen, [("b", 7, 1, Working), ("a", 9, 1, Working), ("b", 4, 2, Paused)]);
+        assert_eq!((rows[2].mem >> 20, hidden), (2400, 0));
+        assert_eq!(group(jobs, 1).1, 2, "hidden jobs are counted");
     }
     #[test]
     fn bars_glide_and_then_arrive() {

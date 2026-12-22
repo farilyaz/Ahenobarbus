@@ -5,7 +5,7 @@
 First public version.
 
 - A guard that slows the newest agent jobs when your Mac is hot, and pauses them when memory runs out
-- `aheno` and `aheno top`: a small animated dashboard
+- `aheno` and `aheno top`: a dashboard of your Mac and your agents' jobs, once or live
 - Notifications for high CPU, heat, low memory and paused jobs
 - `aheno run`: heavy commands take turns
 - `aheno leftovers`: forgotten processes, and services your agents installed

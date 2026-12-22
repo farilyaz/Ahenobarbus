@@ -43,7 +43,7 @@ aheno          # once
 aheno top      # live
 ```
 
-Water rises as memory fills, and the fuse burns towards the bomb as your Mac heats up. Slowed jobs crawl and paused jobs stand still.
+Every bar reads the same way: white is in use, `┊` is the limit, and red is past it. Each job says whether it is working, slowed, paused or idle, and its CPU is a share of the whole Mac, so jobs add up to the CPU line. Jobs with the same name are joined, as in `runner.py ×5`.
 
 **Protect it while agents work**
 
