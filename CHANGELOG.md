@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A new dashboard: bitmap numbers, fading charts, and every app with its agents, such as 3 in the Claude app and 2 in the Codex app
+- An alert when too many agents work at once, and their newest jobs are slowed
+- When memory runs out: agent jobs pause first, then your own builds, then apps you allowed with `aheno apps`
+- An alert that names the app to close when nothing else helps
+- The guard acts every second when memory runs out, instead of every three
 - Automatic balancing: heavy commands from Claude Code and Codex wait until there is room, without any change to the command
 - `aheno check`: agents can ask if there is room before heavy work, also as JSON
 - `aheno run` says when a job is paused and when it continues, so an agent does not think it is stuck

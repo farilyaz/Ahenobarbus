@@ -9,7 +9,7 @@ It helps keep a swarm of local agents from hanging or crashing your Mac.
 [![CI](https://github.com/farilyaz/Ahenobarbus/actions/workflows/ci.yml/badge.svg)](https://github.com/farilyaz/Ahenobarbus/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-![The live dashboard: as the Mac heats up, the newest jobs are slowed, one is paused, and everything resumes when it cools down](assets/demo.gif)
+![The live dashboard: three agents in the Claude app and two in the Codex app share a Mac. As it heats up, new jobs wait, the newest are slowed and one is paused](assets/demo.gif)
 
 <sub>`aheno demo`, with made-up data</sub>
 
@@ -17,28 +17,25 @@ It helps keep a swarm of local agents from hanging or crashing your Mac.
 
 Every agent starts its own builds, tests and scripts, and none of them knows about the others. Together they can overheat your Mac, fill its memory and hang it.
 
-Ahenobarbus shares the machine between them. Before an agent starts a build or a test run, the command waits until there is room. If your Mac still struggles, the newest jobs give way:
+Ahenobarbus shares the machine between them, one step at a time:
 
-| Your Mac is | Ahenobarbus |
-| --- | --- |
-| fine | lets a few heavy jobs run together |
-| busy or warm | starts them one at a time |
-| getting hot | **slows** the newest jobs |
-| running out of memory | **pauses** the newest jobs |
-| calm again | brings everything back to full speed |
+1. **Wait.** A heavy command starts only when there is room. The others stand in line.
+2. **Slow.** If your Mac gets hot, the newest jobs slow down.
+3. **Pause.** If memory runs out, the newest agent jobs pause first. Your own builds, and apps you allow, come last.
+4. **Tell you.** You get an alert when too many agents work at once, or when only you can help, with the app to close.
 
-The oldest job always keeps going. Nothing is ever killed. Your own apps and the agents themselves are never touched.
+When things are calm, everything carries on where it stopped. The oldest agent job always keeps going. Nothing is ever killed.
 
 ## Does it work?
 
-Four agents each start a 200 MB job at the same moment, on a hot 8 GB MacBook Air:
+Measured on a hot 8 GB MacBook Air, with real memory and CPU use. To keep the test safe, "out of memory" was set just below what was free:
 
-| | At once | Peak memory | All done in |
+| Six agents, each with a growing job | Peak memory | Finished | Time |
 | --- | --- | --- | --- |
-| without | 4 jobs | 835 MB | 11 to 16 s |
-| with | 1 job | 214 MB | 25 to 30 s |
+| without | 1253 MB | 6 of 6 | 19 s |
+| with | **424 to 900 MB** | 6 of 6 | 64 to 79 s |
 
-You trade some speed for a Mac that keeps room to breathe. Measure yours with `scripts/compare.py`.
+Three real Claude Code sessions that ran `make` together took turns, one second apart. You trade speed for a Mac that keeps room to breathe. Measure yours with `scripts/swarm.py` and `scripts/compare.py`.
 
 ## Install
 
@@ -55,8 +52,9 @@ Setup asks whether to protect your Mac or only watch it, and connects Claude Cod
 
 ```sh
 aheno              # how your Mac is doing
-aheno top          # the live dashboard
-aheno log          # what it slowed or paused, and why
+aheno top          # live: every app, its agents and their jobs
+aheno log          # what it held back, and why
+aheno apps         # let an app be paused as a last resort
 aheno leftovers    # processes your agents forgot
 ```
 
@@ -73,7 +71,7 @@ Setup can teach this to Gemini CLI and OpenCode. Turning protection on is always
 
 ## Status
 
-Early, and macOS only. Slowing, pausing and recovery are tested, even when the guard itself crashes. That it prevents a real crash is not proven yet. If your Mac often hangs, [try it and tell me what happens](https://github.com/farilyaz/Ahenobarbus/issues).
+Early, and macOS only. Waiting, slowing, pausing and recovery are tested, even when the guard itself crashes. It lowers the load that leads to a crash; that it prevented a real one is not proven yet. If your Mac often hangs, [try it and tell me what happens](https://github.com/farilyaz/Ahenobarbus/issues).
 
 [How it works, and its limits](docs/details.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 

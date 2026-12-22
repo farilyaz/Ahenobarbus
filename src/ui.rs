@@ -283,7 +283,7 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
         let dim = match r.state {
             State::Working | State::Slowed => 1.0,
             State::Paused => 0.45,
-            State::Waiting => 0.5 + (frame as f32 * 0.25).sin() * 0.25,
+            State::Waiting => 0.5 + (frame as f32 * 0.2417).sin() * 0.25,
         };
         cells.iter_mut().for_each(|c| c.ink.light *= dim);
         let name = match r.count {

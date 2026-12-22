@@ -104,7 +104,7 @@ fn write(word: &str, shade: impl Fn(usize, usize) -> Ink) -> Vec<Cells> {
 /// A soft light runs over the letters.
 pub fn logo(frame: usize) -> Vec<Cells> {
     write("AHENOBARBUS", |x, y| {
-        let wave = (x as f32 * 0.13 + y as f32 * 0.25 - frame as f32 * 0.16).sin();
+        let wave = (x as f32 * 0.13 + y as f32 * 0.25 - frame as f32 * 0.151).sin();
         ink(White, 0.62 + wave * 0.34 - y as f32 * 0.03)
     })
 }
@@ -164,10 +164,10 @@ pub fn history(past: &[u32], cap: u32) -> Vec<Cells> {
 
 /// A tank that fills up. The surface moves, the level is the number.
 pub fn water(percent: f32, hue: Hue, frame: usize) -> Vec<Cells> {
-    let t = frame as f32 * 0.14;
+    let t = frame as f32 * 0.1208;
     let height = |x: usize| {
         let x = x as f32;
-        (percent * 0.12 + (x * 0.33 - t).sin() * 0.8 + (x * 0.14 + t * 0.6).sin() * 0.5).clamp(1.0, 12.0)
+        (percent * 0.12 + (x * 0.33 - t).sin() * 0.8 + (x * 0.14 + t * 0.5).sin() * 0.5).clamp(1.0, 12.0)
     };
     dots(height, |x, line| {
         let depth = (line as f32 - (LINES as f32 - height(x * 2) / 4.0)).max(0.0);
@@ -251,7 +251,7 @@ pub fn agents(all: usize, busy: usize, frame: usize) -> Cells {
     let mut out = vec![];
     for i in 0..most {
         let light = match i {
-            _ if i < busy => 0.75 + (frame as f32 * 0.35 - i as f32 * 0.9).sin() * 0.25,
+            _ if i < busy => 0.75 + (frame as f32 * 0.3323 - i as f32 * 0.9).sin() * 0.25,
             _ if i < all => 0.25,
             _ => 0.0,
         };

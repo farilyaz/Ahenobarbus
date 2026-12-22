@@ -13,17 +13,22 @@ On a small Mac, macOS can report a memory "warning" while everything feels fine,
 | 15% or less of memory is free | Pauses the newest job |
 | Swap grows by 768 MB in about 10 seconds | Pauses the newest job |
 | macOS reports critical memory pressure | Pauses the newest job |
+| More agents work at once than `--max-agents`, and CPU is over your cap | Alerts you, and slows the newest busy jobs |
 
-It takes one step at a time, and undoes it once things have been calm for 10 seconds.
+When memory is running out it acts every second, because a swarm can fill it within seconds. Otherwise it waits about 3 seconds between steps to see the effect. It undoes a step once things have been calm for 10 seconds.
+
+The order is always the same: agent jobs, newest first. Then builds and scripts you started in a terminal yourself. Then apps you allowed with `aheno apps allow <name>`, never the one in front. If memory is still short, it tells you which app to close.
+
+While memory is almost out, a connected agent cannot start more subagents. It is told why, and to try again later.
 
 ## What it will and won't touch
 
-It slows or pauses only heavy work that an agent started through a shell or installed as a background service, or that you started with `aheno run`.
+It slows or pauses heavy work that an agent started through a shell or installed as a background service, or that you started with `aheno run`. When that is not enough and memory is running out, it also pauses builds and scripts you started in a terminal. Your shell may then say `suspended`; the job still continues by itself, in the background. Turn this off with `--agents-only`.
 
 It never touches:
 
 - the agents themselves, so their connections stay open
-- your own apps, or commands you ran yourself
+- your apps, unless you allowed it
 - MCP servers, dev servers and databases it recognizes
 - jobs that another tool has already paused
 - the oldest heavy job, so work always moves forward
@@ -34,7 +39,11 @@ Nothing is ever killed. A paused job continues exactly where it stopped. No job 
 
 ## Reading the dashboard
 
-The part of the CPU bar over your cap turns red, water rises as memory fills, and the fuse burns towards the bomb as your Mac heats up. Every job is a train: more CPU makes it longer, slowed ones crawl, and paused ones stand still. A job's CPU is its share of the whole Mac. Jobs with the same name are joined, as in `runner.py ×5`.
+- **Charts:** every dot column is a second. Old readings fade, and whatever is over your cap is red.
+- **Cores:** the harder a core works, the brighter its square.
+- **Heat:** the fuse burns towards the bomb as macOS reports more heat.
+- **Apps:** one square per agent. Working ones pulse. Codex runs several agents in one program, so Ahenobarbus counts its open conversation files. It never reads them.
+- **Jobs:** every job is a train. More CPU makes it longer, slowed ones crawl, paused and waiting ones stand still. CPU is a share of the whole Mac.
 
 ## Agents
 
@@ -53,9 +62,9 @@ If a job started with `aheno run` is paused, the agent sees `aheno: paused to pr
 - Light commands go straight through.
 - Builds, tests, linters, type checks and training scripts wait until there is room. The command itself is never changed, and your permission rules still apply.
 - Waiting does not use up the command's own time limit, and the agent is told why it waited.
-- After 5 minutes the command starts anyway. If the hook ever fails, the command also just runs.
+- After 4 to 5 minutes the command starts anyway, and never at the same moment as another. If the hook ever fails, the command also just runs.
 
-A calm Mac runs one heavy job per 8 GB of memory or per 4 cores, whichever is more. A strained one runs one per 8 GB. Waiting commands show up in `aheno top`.
+A calm Mac runs one heavy job per 8 GB of memory or per 4 cores, whichever is more. A strained one runs one per 8 GB. A job that uses about one core counts as half, and a paused or idle one not at all. Waiting commands show up in `aheno top`.
 
 Codex asks you to approve the hook once, with `/hooks`. Heavy commands are recognized by name, so an unusual build script is not held back at the start. The guard can still slow or pause it.
 
@@ -65,7 +74,7 @@ By default `aheno run` allows one heavy job at a time for every 8 GB of memory. 
 
 ## Notifications
 
-You hear about four things: CPU over your cap for about 10 seconds, overheating, low memory, and a paused job. Each kind comes at most once every 5 minutes. The CPU cap only notifies, because a healthy build may use the whole CPU.
+You hear about: CPU over your cap for about 10 seconds, too many agents working at once, overheating, low memory, a paused job, and when only closing an app would help. Each kind comes at most once every 5 minutes. The CPU cap only notifies, because a healthy build may use the whole CPU.
 
 ```sh
 aheno notify                  # try one
@@ -94,10 +103,16 @@ The tests rehearse emergencies with made-up readings and `sleep` commands, so th
 cargo build --release && scripts/trial.py
 ```
 
+To compare a swarm of six growing jobs with and without the guard, on your Mac's real numbers:
+
+```sh
+cargo build --release && scripts/swarm.py
+```
+
 To watch the real guard hold back three small real jobs, and nothing else, for about a minute:
 
 ```sh
 cargo build --release && scripts/live.py
 ```
 
-`src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/balance.rs` makes agents' heavy commands wait for room, `src/connect.rs` connects it to agents, `src/queue.rs` handles `aheno run`, `src/check.rs` answers agents, `src/setup.rs` asks you what to turn on, and `src/mac.rs` talks to macOS.
+`src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/agents.rs` counts agents per app, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/balance.rs` makes agents' heavy commands wait for room, `src/connect.rs` connects it to agents, `src/queue.rs` handles `aheno run`, `src/check.rs` answers agents, `src/setup.rs` asks you what to turn on, and `src/mac.rs` talks to macOS.
