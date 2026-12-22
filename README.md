@@ -35,7 +35,7 @@ Measured on a hot 8 GB MacBook Air, with real memory and CPU use. To keep the te
 | without | 1253 MB | 6 of 6 | 19 s |
 | with | **424 to 900 MB** | 6 of 6 | 64 to 79 s |
 
-Three real Claude Code sessions that ran `make` together took turns, one second apart. You trade speed for a Mac that keeps room to breathe. Measure yours with `scripts/swarm.py` and `scripts/compare.py`.
+Real Claude Code sessions, and real Codex programs, that ran `make` together took turns without overlapping. With five busy agents and memory getting tight, the alert came first, then the newest agent job was paused, then a local build, then an allowed app. All of them finished. You trade speed for a Mac that keeps room to breathe. Measure yours with `scripts/swarm.py` and `scripts/compare.py`.
 
 ## Install
 

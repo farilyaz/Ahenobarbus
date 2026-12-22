@@ -333,7 +333,13 @@ fn heavy_commands_of_different_agents_wait_for_each_other() {
     // `make` is a function here, so nothing is really built.
     let make = |n: u32| format!("sh -c 'make() {{ date +%s.start.{n} >> log; sleep 1; date +%s.end.{n} >> log; }}; make'");
     let go = |n: u32| format!("cd '{}'\n{} > said{n}\n{}", dir.display(), ask("make"), make(n));
-    let mut all: Vec<_> = (1..=3).map(|n| agent(&dir, &format!("a{n}"), &go(n))).collect();
+    // The last one has no shell around it, like Codex: the process itself is `make`.
+    fs::copy(BIN, dir.join("make")).unwrap();
+    let script = "date +%s.start.3 >> log; sleep 4; date +%s.end.3 >> log";
+    let bare = format!("cd '{0}'\n{1} > said3\nAHENO_JOB=1 '{0}/make' run sh -c '{script}'", dir.display(), ask("make"));
+    let mut all = vec![agent(&dir, "a3", &bare)];
+    sleep(Duration::from_millis(700));
+    all.extend((1..=2).map(|n| agent(&dir, &format!("a{n}"), &go(n))));
     let waiting = || fs::read_dir(dir.join("waiting")).map_or(0, |d| d.count());
     wait_for("two commands to wait", || waiting() == 2);
     // A light command goes straight through, even now.

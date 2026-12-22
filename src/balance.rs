@@ -91,7 +91,8 @@ pub fn heavy(line: &str) -> Option<String> {
 fn heavy_words(words: &[String]) -> Option<String> {
     let first = words.first()?;
     let rest = &words[1..];
-    let program = first.rsplit('/').next().unwrap_or(first);
+    let lower = first.rsplit('/').next().unwrap_or(first).to_lowercase();
+    let program = [".js", ".mjs", ".cjs"].iter().find_map(|end| lower.strip_suffix(end)).unwrap_or(&lower);
     let assigns =
         |w: &str| w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_'));
     if assigns(first) {
@@ -119,6 +120,7 @@ fn heavy_words(words: &[String]) -> Option<String> {
             let skip = rest[1..].iter().take_while(|w| w.starts_with('-') || w.parse::<u64>().is_ok()).count();
             return heavy_words(&rest[1 + skip..]);
         }
+        "node" => return heavy_words(rest),
         "uv" | "poetry" if rest.first().is_some_and(|w| w == "run") => return heavy_words(&rest[1..]),
         "npm" | "pnpm" | "yarn" | "bun" if rest.first().is_some_and(|w| w == "run") => {
             return rest.get(1).filter(|s| named(s) && !s.contains("watch")).map(|s| format!("{program} {s}"));
@@ -172,7 +174,8 @@ fn scene() -> Scene {
         let mut visit: Vec<i32> = kids.get(&a.id.pid).cloned().unwrap_or_default();
         while let Some(pid) = visit.pop() {
             let Some(p) = table.get(&pid).filter(|p| !jobs::is_agent(p)) else { continue };
-            if jobs::SHELLS.contains(&p.name.as_str()) && heavy_words(&mac::args(pid)).is_some() {
+            // Often a shell, but `zsh -c make` turns into `make` itself.
+            if heavy_words(&mac::args(pid)).is_some() {
                 let all = jobs::tree(pid, &kids);
                 let parts = || all.iter().filter_map(|k| table.get(k));
                 let (cpu_ns, stopped) = (parts().map(|k| k.cpu_ns).sum(), parts().any(|k| k.stopped));
@@ -222,17 +225,18 @@ impl Meter {
             (self.at, self.cpu_ns, self.cores) = (Instant::now(), cpu_ns, Some(cores));
         }
     }
-    fn weight(&self) -> f32 {
-        weight(self.cores, self.quiet_since.map_or(0, |t| t.elapsed().as_secs()))
+    fn weight(&self, spare: bool) -> f32 {
+        weight(self.cores, spare, self.quiet_since.map_or(0, |t| t.elapsed().as_secs()))
     }
 }
 
 /// How much of a heavy job this is. A command that once ran a build may now only
-/// be waiting for something, and a one-core script leaves room for others.
-fn weight(cores: Option<f32>, quiet_secs: u64) -> f32 {
+/// be waiting for something, and a one-core script leaves room for others. That
+/// only shows while the Mac has CPU to spare: on a full one, every job gets little.
+fn weight(cores: Option<f32>, spare: bool, quiet_secs: u64) -> f32 {
     match cores {
         _ if quiet_secs >= 5 => 0.0,
-        Some(c) if c < 1.5 => 0.5,
+        Some(c) if spare && c < 1.5 => 0.5,
         _ => 1.0,
     }
 }
@@ -323,13 +327,19 @@ fn wait(name: &str, slots: usize, max: Duration) -> io::Result<Option<String>> {
         }
     };
     let mut meters: HashMap<mac::Id, Meter> = HashMap::new();
+    let (mut ticks, mut ticks_at, mut spare) = (mac::cpu_ticks(), Instant::now(), false);
     loop {
+        if ticks_at.elapsed() >= Duration::from_secs(1) {
+            let new = mac::cpu_ticks();
+            spare = mac::cpu_percent(ticks, new) < 70;
+            (ticks, ticks_at) = (new, Instant::now());
+        }
         let s = scene();
         let mut busy = (s.queued + starting(&granted(), &s.running)) as f32;
         for r in s.running.iter().filter(|r| !r.stopped) {
             let m = meters.entry(r.shell).or_insert_with(|| Meter::new(r.cpu_ns));
             m.read(r.cpu_ns);
-            busy += m.weight();
+            busy += m.weight(spare);
         }
         let state = policy::assess(mac::vitals(), 0, policy::PAUSE_BELOW);
         let full = state.health == Health::Danger && state.cause == Cause::Memory;
@@ -417,6 +427,8 @@ mod tests {
             ("time ./gradlew assemble", "gradlew"),
             ("timeout 60 go test ./...", "go test"),
             ("echo start\ncargo build", "cargo build"),
+            ("node /x/node_modules/vitest/vitest.mjs run", "vitest"),
+            ("/Library/Python.app/Contents/MacOS/Python -m pytest", "pytest"),
         ] {
             assert_eq!(heavy(line).as_deref(), Some(name), "{line}");
         }
@@ -442,6 +454,8 @@ mod tests {
             "next dev",
             "vitest --watch",
             "python server.py",
+            "node server.js",
+            "node my-mcp/build/index.js",
             "echo cargo test",
             "aheno check",
             "bash setup.sh",
@@ -452,10 +466,11 @@ mod tests {
     }
     #[test]
     fn a_job_weighs_what_it_uses() {
-        assert_eq!(weight(None, 0), 1.0, "unknown yet, so be careful");
-        assert_eq!(weight(Some(6.0), 0), 1.0);
-        assert_eq!(weight(Some(1.0), 0), 0.5, "one core leaves room");
-        assert_eq!((weight(Some(0.0), 3), weight(Some(0.0), 5)), (0.5, 0.0));
+        assert_eq!(weight(None, true, 0), 1.0, "unknown yet, so be careful");
+        assert_eq!(weight(Some(6.0), true, 0), 1.0);
+        assert_eq!(weight(Some(1.0), true, 0), 0.5, "one core leaves room");
+        assert_eq!(weight(Some(1.0), false, 0), 1.0, "not on a full Mac");
+        assert_eq!((weight(Some(0.0), true, 3), weight(Some(0.0), false, 5)), (0.5, 0.0));
     }
     #[test]
     fn a_calm_mac_takes_more_jobs() {

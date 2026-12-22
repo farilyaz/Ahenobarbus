@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Four pretend agents start a small real job at the same moment, first without
-aheno and then with it. Each job uses 200 MB and one core for about 4 seconds.
+"""Six pretend agents start a real job at the same moment, first without aheno and
+then with it. Each job uses 120 MB, and four processes for about 3 seconds each,
+like a parallel build. Meanwhile we keep starting a tiny program, because how
+long that takes is how sluggish your Mac feels.
 
 Run it with: cargo build --release && scripts/compare.py
 """
@@ -8,11 +10,15 @@ import json, os, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AHENO = os.path.join(ROOT, "target/release/aheno")
-JOBS, MB, SECONDS = 4, 200, 4
+JOBS, MB, SECONDS = 6, 120, 3
 JOB = f"""import os, time
-data = os.urandom({MB} << 20)  # Random, so macOS cannot compress it away.
+children = [p for p in (os.fork(), os.fork()) if p]
+data = os.urandom({MB // 4} << 20)  # Random, so macOS cannot compress it away.
 end = time.process_time() + {SECONDS}
 while time.process_time() < end: sum(data[::4096])  # Keep using all of it.
+for p in children:
+    try: os.waitpid(p, 0)
+    except ChildProcessError: pass  # Belongs to our own parent.
 """
 
 
@@ -32,19 +38,24 @@ def measure(balanced):
         env = {**os.environ, "AHENO_HOME": home, "AHENO_TEST_AGENTS": home, "AHENO_JOB": "1"}
         start = time.time()
         agents = [subprocess.Popen([agent, "run", "sh", script], env=env) for _ in range(JOBS)]
-        most, memory = 0, 0
+        most, memory, waits = 0, 0, []
         while any(a.poll() is None for a in agents):
             ps = subprocess.run(["ps", "-Ao", "rss=,comm=,args="], capture_output=True, text=True).stdout
             sizes = [int(l.split()[0]) for l in ps.splitlines() if job in l and "sh -c" not in l]
             most, memory = max(most, len(sizes)), max(memory, sum(sizes) >> 10)
-            time.sleep(0.1)
-        return most, memory, time.time() - start
+            for _ in range(5):
+                before = time.perf_counter()
+                subprocess.run(["/usr/bin/true"])
+                waits.append((time.perf_counter() - before) * 1000)
+                time.sleep(0.03)
+        waits.sort()
+        return most, memory, waits[len(waits) // 2], waits[len(waits) * 95 // 100], time.time() - start
     finally:
         shutil.rmtree(home)
 
 
-print(f"{JOBS} agents, each starting a {MB} MB job at the same moment\n")
-print(f"{'':16}{'at once':>8}{'peak memory':>14}{'all done in':>14}")
+print(f"{JOBS} agents, each starting a parallel {MB} MB job at the same moment\n")
+print(f"{'':16}{'processes':>10}{'peak memory':>13}{'a tiny program starts in':>26}{'all done in':>13}")
 for name, balanced in (("without aheno", False), ("with aheno", True)):
-    most, memory, seconds = measure(balanced)
-    print(f"{name:16}{most:>8}{memory:>11} MB{seconds:>12.0f} s")
+    most, memory, usual, slow, seconds = measure(balanced)
+    print(f"{name:16}{most:>10}{memory:>10} MB{usual:>12.0f} ms, 1 in 20 over {slow:.0f} ms{seconds:>7.0f} s")
