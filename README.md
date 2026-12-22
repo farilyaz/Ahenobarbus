@@ -141,8 +141,6 @@ cargo build --release && scripts/trial.py
 
 `src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/queue.rs` handles turns, and `src/mac.rs` talks to macOS.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) before you change something.
-
 ## The name
 
 Ahenobarbus means "bronze beard". It was the family name of the emperor Nero, who is said to have played music while Rome burned. This one watches the heat.
