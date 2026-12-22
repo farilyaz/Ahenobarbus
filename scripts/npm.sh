@@ -1,0 +1,34 @@
+#!/bin/sh
+# Builds the npm package in target/npm, for Apple silicon and Intel.
+# Then publish it with: npm publish ./target/npm
+set -eu
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# Keep the folder names of this computer out of the program.
+CARGO_ENCODED_RUSTFLAGS=$(printf -- '--remap-path-prefix=%s=/build\037--remap-path-prefix=%s=/build/aheno' "$HOME" "$PWD")
+export CARGO_ENCODED_RUSTFLAGS
+rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1
+cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+mkdir -p target/npm/bin
+lipo -create -output target/npm/bin/aheno target/aarch64-apple-darwin/release/aheno target/x86_64-apple-darwin/release/aheno
+codesign --force --sign - target/npm/bin/aheno
+cp LICENSE target/npm/
+sed 's#(assets/#(https://raw.githubusercontent.com/farilyaz/Ahenobarbus/main/assets/#; s#(LICENSE)#(https://github.com/farilyaz/Ahenobarbus/blob/main/LICENSE)#g' README.md > target/npm/README.md
+cat > target/npm/package.json <<JSON
+{
+  "name": "aheno",
+  "version": "$version",
+  "description": "Run many AI agents without freezing your Mac",
+  "keywords": ["macos", "ai-agents", "claude-code", "codex", "cpu", "memory", "cli"],
+  "homepage": "https://github.com/farilyaz/Ahenobarbus",
+  "repository": { "type": "git", "url": "git+https://github.com/farilyaz/Ahenobarbus.git" },
+  "bugs": "https://github.com/farilyaz/Ahenobarbus/issues",
+  "license": "MIT",
+  "author": "farilyaz",
+  "os": ["darwin"],
+  "cpu": ["arm64", "x64"],
+  "bin": { "aheno": "bin/aheno" },
+  "files": ["bin"]
+}
+JSON
+echo "Ready: target/npm (aheno $version)"
