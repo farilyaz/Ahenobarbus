@@ -155,12 +155,16 @@ struct View {
     hidden: usize,
 }
 
+pub fn heat(level: u64) -> &'static str {
+    ["normal", "warm", "hot", "v. hot", "max"][level.min(4) as usize]
+}
+
 fn draw(v: &View, frame: usize, p: Paint) -> String {
     let now = policy::assess(v.vitals, 0, policy::PAUSE_BELOW);
     let line = |label: &str, cells: Cells, value: &str, note: &str| {
         format!("  {}  {} {value:>6}  {note}", p.dim(&clean(label, LABEL)), paint(p, &cells)).trim_end().to_string()
     };
-    let heat = ["normal", "warm", "hot", "v. hot", "max"][v.vitals.thermal.min(4) as usize];
+    let heat = heat(v.vitals.thermal);
     let busy = v.cores.iter().filter(|c| **c >= 50).count();
     let swap = v.vitals.swap_used as f32 * 100.0 / v.ram.max(1) as f32;
     let cap = format!("cap {}%", v.cap);
@@ -215,7 +219,7 @@ fn draw(v: &View, frame: usize, p: Paint) -> String {
     lines.join("\n")
 }
 
-fn guard_mode() -> &'static str {
+pub fn guard_mode() -> &'static str {
     // The running guard holds this lock, and writes down its settings.
     if !crate::home().exists() || !matches!(queue::try_lock("guard"), Ok(None)) {
         return "off";

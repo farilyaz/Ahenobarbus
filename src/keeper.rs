@@ -83,8 +83,12 @@ fn restore(ids: impl Iterator<Item = Id>) -> usize {
     .count()
 }
 
+/// Everything the guard is holding back right now.
+pub fn touched() -> Vec<Id> {
+    fs::read_to_string(file()).unwrap_or_default().lines().filter_map(parse).collect()
+}
+
 /// `aheno resume`: last resort if even the keeper was killed.
 pub fn resume_all() -> usize {
-    let list = fs::read_to_string(file()).unwrap_or_default();
-    restore(list.lines().filter_map(parse))
+    restore(touched().into_iter())
 }

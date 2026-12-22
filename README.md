@@ -32,7 +32,32 @@ cargo install --git https://github.com/farilyaz/Ahenobarbus
 
 The command is `aheno`. It needs no admin password or account, and never connects to the internet.
 
-**Start here:** run `aheno install --watch`. For a day it only notifies you and logs what it would do. If `aheno log` looks right, run `aheno install` to let it act.
+**Start here:** run `aheno setup` in your terminal. It asks whether to protect your Mac or only watch it, and whether to tell your agents about it. `aheno uninstall` undoes both.
+
+> `aheno setup` and `aheno check` are newer than the download above. Until the next release, build it yourself to get them.
+
+## For agents
+
+An agent can ask whether there is room before it starts something heavy:
+
+```console
+$ aheno check
+go: fine. Start heavy work with: aheno run <command>
+```
+
+| Answer | When | Exit code |
+| --- | --- | --- |
+| `go` | the Mac is fine | 0 |
+| `careful` | it is hot, or memory is getting low | 0 |
+| `wait` | memory is almost out | 75 |
+
+`aheno check --json` gives the same answer with the reason, free memory, heat, and every process being held back.
+
+If a job started with `aheno run` is paused, the agent sees `aheno: paused to protect this Mac` and is told not to kill or restart it. A paused job that was started any other way gets no message.
+
+`aheno setup` can add these rules to the instruction files of Claude Code, Codex, Gemini CLI and OpenCode. It shows you which files first. `aheno help agents` prints them.
+
+**You decide what runs in the background.** `aheno setup` and `aheno install` refuse to run without a terminal, which is how agents normally run commands. An agent can recommend them, but you turn them on. This prevents accidents; it is not a security barrier.
 
 ## Use
 
@@ -76,11 +101,7 @@ aheno uninstall
 aheno run cargo test
 ```
 
-By default one heavy job runs at a time for every 8 GB of memory. To have your agents do this, add a line to `CLAUDE.md` or `AGENTS.md`:
-
-```text
-Run tests and builds through `aheno run`, for example `aheno run npm test`.
-```
+By default one heavy job runs at a time for every 8 GB of memory.
 
 **Find forgotten processes**, including background services your agents installed
 
@@ -145,7 +166,7 @@ To watch the real guard hold back three small real jobs, and nothing else, for a
 cargo build --release && scripts/live.py
 ```
 
-`src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/queue.rs` handles turns, and `src/mac.rs` talks to macOS.
+`src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/queue.rs` handles turns, `src/check.rs` answers agents, `src/setup.rs` asks you what to turn on, and `src/mac.rs` talks to macOS.
 
 ## The name
 

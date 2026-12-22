@@ -8,7 +8,7 @@ use std::{
     fs::{File, OpenOptions},
     io,
     os::{fd::AsRawFd, unix::process::ExitStatusExt},
-    process::Command,
+    process::{Command, ExitStatus},
     sync::atomic::{AtomicI32, Ordering},
     thread,
     time::{Duration, Instant},
@@ -18,7 +18,9 @@ static CHILD: AtomicI32 = AtomicI32::new(0);
 extern "C" fn forward(sig: i32) {
     let pid = CHILD.load(Ordering::Relaxed);
     if pid > 0 {
+        // A paused job only hears the signal once it continues.
         unsafe { libc::kill(pid, sig) };
+        unsafe { libc::kill(pid, libc::SIGCONT) };
     }
 }
 
@@ -50,6 +52,39 @@ fn free_slot(slots: usize) -> io::Result<Option<File>> {
 /// One heavy job per 8 GB of memory.
 pub fn default_slots() -> usize {
     ((mac::ram() >> 30) / 8).max(1) as usize
+}
+
+/// Waits for the job, and explains a pause to whoever started it. To an agent a
+/// silent job looks stuck, and it might kill or restart it.
+fn wait(pid: i32) -> io::Result<ExitStatus> {
+    let mut paused = false;
+    loop {
+        // While paused we look for ourselves, as macOS does not reliably say when
+        // a job continues.
+        let how = if paused { libc::WNOHANG } else { libc::WUNTRACED };
+        let mut status = 0;
+        match unsafe { libc::waitpid(pid, &mut status, how) } {
+            0 => {
+                if mac::is_stopped(pid) {
+                    thread::sleep(Duration::from_millis(100));
+                } else {
+                    paused = false;
+                    eprintln!("aheno: continuing");
+                }
+            }
+            n if n < 0 => match io::Error::last_os_error() {
+                e if e.kind() == io::ErrorKind::Interrupted => {}
+                e => return Err(e),
+            },
+            _ if libc::WIFSTOPPED(status) => {
+                paused = true;
+                // The running guard holds this lock.
+                let who = if matches!(try_lock("guard"), Ok(None)) { "to protect this Mac" } else { "by another program" };
+                eprintln!("aheno: paused {who}. The job is safe and continues by itself. Do not kill or restart it.");
+            }
+            _ => return Ok(ExitStatus::from_raw(status)),
+        }
+    }
 }
 
 pub fn run(slots: usize, max_wait: Duration, cmd: &[String]) -> io::Result<i32> {
@@ -92,7 +127,7 @@ pub fn run(slots: usize, max_wait: Duration, cmd: &[String]) -> io::Result<i32> 
         }
         drop(line);
     }
-    let mut child = match Command::new(&cmd[0]).args(&cmd[1..]).env("AHENO_JOB", "1").spawn() {
+    let child = match Command::new(&cmd[0]).args(&cmd[1..]).env("AHENO_JOB", "1").spawn() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("aheno: {}: {e}", cmd[0]);
@@ -108,6 +143,6 @@ pub fn run(slots: usize, max_wait: Duration, cmd: &[String]) -> io::Result<i32> 
             libc::signal(s, forward as extern "C" fn(i32) as libc::sighandler_t);
         }
     }
-    let status = child.wait()?;
+    let status = wait(child.id() as i32)?;
     Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
 }

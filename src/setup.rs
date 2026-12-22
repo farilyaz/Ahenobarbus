@@ -1,0 +1,174 @@
+//! `aheno setup`: a person decides what is turned on. Agents can ask for it, but
+//! cannot answer.
+use crate::{login, mac, policy};
+use std::{
+    env, fs,
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+};
+
+const START: &str = "<!-- aheno: added by `aheno setup`, removed by `aheno uninstall` -->";
+const END: &str = "<!-- /aheno -->";
+const NOTE: &str = "## Heavy commands on this Mac
+
+- Before a build, a test suite or training, run `aheno check`. If it says wait, do something light and check again in a minute.
+- Start such commands with `aheno run <command>`, so heavy jobs take turns.
+- If a command prints `aheno: paused`, it is safe and continues by itself. Do not kill or restart it.";
+
+pub const AGENTS: &str = "
+  Ahenobarbus helps this Mac stay responsive when many agents work at once.
+
+  aheno check [--json]   ask before heavy work: go, careful or wait
+                         exit code 0 to go ahead, 75 to wait
+  aheno run <command>    start heavy work when it is its turn
+                         keeps the output and exit code of the command
+
+  If a command prints `aheno: paused`, it is safe and continues by itself.
+  Do not kill or restart it.
+
+  Protection that runs all the time is for a person to turn on, not for you.
+  If this Mac struggles, tell them why and ask them to run: aheno setup
+
+";
+
+/// Agents run commands without a terminal, so this keeps the decision with a person.
+pub fn need_person(command: &str) -> io::Result<()> {
+    if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return Ok(());
+    }
+    Err(io::Error::other(format!("a person has to decide this. Ask them to run this in a terminal: aheno {command}")))
+}
+
+/// Instruction files of the agents that are installed here.
+fn files(home: &Path) -> Vec<PathBuf> {
+    [(".claude", "CLAUDE.md"), (".codex", "AGENTS.md"), (".gemini", "GEMINI.md"), (".config/opencode", "AGENTS.md")]
+        .iter()
+        .filter(|(folder, _)| home.join(folder).is_dir())
+        .map(|(folder, file)| home.join(folder).join(file))
+        .collect()
+}
+
+fn read(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        other => other,
+    }
+}
+
+fn with_note(text: &str) -> String {
+    let text = without_note(text);
+    let gap = if text.is_empty() || text.ends_with("\n\n") {
+        ""
+    } else if text.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    format!("{text}{gap}{START}\n{NOTE}\n{END}\n")
+}
+
+/// Removes only what we added. Without both markers, nothing is touched.
+fn without_note(text: &str) -> String {
+    let Some(from) = text.find(START) else { return text.into() };
+    let Some(to) = text[from..].find(END).map(|i| from + i + END.len()) else { return text.into() };
+    let (before, after) = (&text[..from], text[to..].trim_start_matches('\n'));
+    if after.is_empty() {
+        let kept = before.trim_end_matches('\n');
+        return if kept.is_empty() { String::new() } else { format!("{kept}\n") };
+    }
+    format!("{before}{after}")
+}
+
+/// Takes our lines out of every instruction file again.
+pub fn forget() -> io::Result<usize> {
+    let mut changed = 0;
+    for path in files(&home()) {
+        let text = read(&path)?;
+        let clean = without_note(&text);
+        if clean != text {
+            if clean.is_empty() {
+                fs::remove_file(&path)?
+            } else {
+                fs::write(&path, clean)?
+            }
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(env::var_os("HOME").unwrap_or_default())
+}
+
+fn ask(question: &str) -> io::Result<String> {
+    print!("{question} ");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    if io::stdin().read_line(&mut line)? == 0 {
+        return Err(io::Error::other("stopped, nothing more was changed"));
+    }
+    Ok(line.trim().to_lowercase())
+}
+
+pub fn run() -> io::Result<()> {
+    need_person("setup")?;
+    let v = mac::vitals();
+    println!("\n  Ahenobarbus keeps this Mac responsive while AI agents work.");
+    println!("  Right now: {}, {}% of memory free.\n", policy::assess(v, 0, policy::PAUSE_BELOW).why, v.free_pct);
+    println!("  1  Protect    slow or pause the newest agent jobs when the Mac is in trouble");
+    println!("  2  Watch      only notify, never touch anything");
+    println!("  3  Not now\n");
+    println!("  1 and 2 also start at login. Nothing is ever killed, and `aheno uninstall` undoes it.\n");
+    match ask("  Which one? [1/2/3]")?.as_str() {
+        "1" => {
+            login::install(&["--enforce".into()])?;
+            println!("  Protection is on.\n");
+        }
+        "2" => {
+            login::install(&[])?;
+            println!("  Watching. It will not touch anything.\n");
+        }
+        _ => println!("  Left as it was.\n"),
+    }
+    let files = files(&home());
+    if !files.is_empty() {
+        println!("  Your agents can check for room before heavy work, if they know about aheno.");
+        println!("  This adds a short note to the end of:");
+        files.iter().for_each(|f| println!("    {}", f.display()));
+        if ["y", "yes"].contains(&ask("\n  Add it? [y/N]")?.as_str()) {
+            for f in &files {
+                fs::write(f, with_note(&read(f)?))?;
+            }
+            println!("  Added. New agent sessions will see it.\n");
+        } else {
+            println!("  Skipped.\n");
+        }
+    }
+    println!("  Run `aheno` any time to see how your Mac is doing.\n");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_note_is_added_once_and_removed_without_a_trace() {
+        for text in ["", "# Mine\n", "# Mine\n\nkeep this\n"] {
+            let once = with_note(text);
+            assert!(once.contains("aheno check"));
+            assert_eq!(with_note(&once), once);
+            assert_eq!(without_note(&once), text);
+        }
+        assert_eq!(without_note(&with_note("no newline")), "no newline\n");
+    }
+    #[test]
+    fn text_around_the_note_is_kept() {
+        let text = format!("{}\n# Later\n", with_note("# Mine\n"));
+        assert_eq!(without_note(&text), "# Mine\n\n# Later\n");
+        assert_eq!(without_note("<!-- aheno: broken"), "<!-- aheno: broken");
+        let half = format!("a\n{START}\nb\n");
+        assert_eq!(without_note(&half), half);
+    }
+}

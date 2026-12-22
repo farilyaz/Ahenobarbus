@@ -222,6 +222,10 @@ pub fn processes() -> HashMap<i32, Proc> {
     out
 }
 
+pub fn is_stopped(pid: i32) -> bool {
+    bsdinfo(pid).is_some_and(|b| b.pbi_status == libc::SSTOP)
+}
+
 /// Command line of a process. Empty if macOS will not tell us.
 pub fn args(pid: i32) -> Vec<String> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];

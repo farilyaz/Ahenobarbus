@@ -234,3 +234,75 @@ fn notifies_once_about_each_problem() {
     sleep(Duration::from_millis(800));
     assert_eq!(read().lines().count(), 3, "no repeats:\n{}", read());
 }
+
+#[test]
+fn an_agent_hears_about_a_pause_and_can_ask_why() {
+    let mut lab = Lab::new("tell", 11);
+    let said = lab.dir.join("said");
+    // A third job, so that it is the newest and gets paused.
+    let mut job = run_in(&lab.dir, CALM)
+        .args(["--slots", "3", "sh", "-c", "sleep 4; exit 5"])
+        .stderr(fs::File::create(&said).unwrap())
+        .spawn()
+        .unwrap();
+    let me = job.id();
+    wait_for("job to start", || !sh(&format!("pgrep -P {me}")).trim().is_empty());
+    let mut c = Command::new(BIN);
+    c.args(["guard", "--enforce", "--only", &me.to_string(), "--min-mb", "0", "--min-cpu", "0"]);
+    c.env("AHENO_HOME", &lab.dir).env("AHENO_TEST_VITALS", lab.dir.join("vitals")).env("AHENO_TICK_MS", "50");
+    c.env("AHENO_TEST_NOTIFY", lab.dir.join("notes"));
+    lab.guard = Some(c.stdout(Stdio::null()).spawn().unwrap());
+    // The only job is never paused, so stop it by hand while the guard runs.
+    let child = sh(&format!("pgrep -P {me}")).trim().to_string();
+    wait_for("the guard to start", || lab.dir.join("settings").exists());
+    sh(&format!("kill -STOP {child}"));
+    let read = || fs::read_to_string(&said).unwrap();
+    wait_for("the explanation", || read().contains("aheno: paused to protect this Mac"));
+    sh(&format!("kill -CONT {child}"));
+    wait_for("the good news", || read().contains("aheno: continuing"));
+    assert_eq!(job.wait().unwrap().code(), Some(5), "the exit code survives a pause");
+}
+
+#[test]
+fn check_answers_agents() {
+    let mut lab = Lab::new("check", 12);
+    let ask = |json: bool| {
+        let mut c = Command::new(BIN);
+        c.arg("check").env("AHENO_HOME", &lab.dir).env("AHENO_TEST_VITALS", lab.dir.join("vitals"));
+        let out = c.args(json.then_some("--json")).output().unwrap();
+        (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (code, text) = ask(false);
+    assert!(code == 0 && text.starts_with("go: "), "{text}");
+    lab.set(HOT);
+    let (code, text) = ask(false);
+    assert!(code == 0 && text.starts_with("careful: "), "{text}");
+    lab.set(DANGER);
+    let (code, text) = ask(true);
+    assert!(code == 75 && text.contains(r#""answer":"wait""#) && text.contains(r#""held_back":[]"#), "{text}");
+    let dir = lab.dir.clone();
+    lab.guard(true);
+    wait_for("job to pause", || lab.paused(2));
+    let held = || {
+        let mut c = Command::new(BIN);
+        c.args(["check", "--json"]).env("AHENO_HOME", &dir).env("AHENO_TEST_VITALS", dir.join("vitals"));
+        String::from_utf8(c.output().unwrap().stdout).unwrap()
+    };
+    let want = format!(r#"{{"pid":{},"name":"sleep","state":"paused"}}"#, lab.pid(2));
+    wait_for("the held job to be listed", || held().contains(&want));
+}
+
+#[test]
+fn only_a_person_can_turn_protection_on() {
+    let dir = temp("person");
+    fs::create_dir_all(dir.join(".claude")).unwrap();
+    for command in ["setup", "install"] {
+        let out = Command::new(BIN).arg(command).env("HOME", &dir).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8(out.stderr)
+            .unwrap()
+            .contains(&format!("a person has to decide this. Ask them to run this in a terminal: aheno {command}")));
+    }
+    assert!(!dir.join("Library").exists() && !dir.join(".claude/CLAUDE.md").exists(), "nothing may change");
+    fs::remove_dir_all(dir).unwrap();
+}

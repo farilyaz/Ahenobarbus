@@ -3,6 +3,7 @@ compile_error!("Ahenobarbus only supports macOS for now.");
 
 mod alert;
 mod bars;
+mod check;
 mod guard;
 mod jobs;
 mod keeper;
@@ -10,6 +11,7 @@ mod login;
 mod mac;
 mod policy;
 mod queue;
+mod setup;
 mod ui;
 
 use std::{
@@ -30,10 +32,15 @@ const HELP: &str = "
     aheno leftovers          forgotten processes, and services your agents installed
 
   PROTECT
+    aheno setup              choose what to turn on, step by step
     aheno install            turn protection on, now and after every login
-    aheno uninstall          turn it off
-    aheno run <command>      run a heavy command when it is its turn
+    aheno uninstall          turn it off, and undo the setup
     aheno guard              run the guard in this window, only watching
+
+  FOR AGENTS AND SCRIPTS
+    aheno check [--json]     is there room for heavy work? go, careful or wait
+    aheno run <command>      run a heavy command when it is its turn
+    aheno help agents        how an agent should use this
 
   FIX
     aheno resume             emergency: undo everything the guard did
@@ -86,7 +93,7 @@ fn fail(msg: &str) -> ! {
 /// Takes `--name <number>` options from the front; returns what is left.
 fn options<'a>(mut a: &'a [String], known: &[&str], set: &mut dyn FnMut(&str, u64)) -> &'a [String] {
     while let Some(flag) = a.first().filter(|f| f.starts_with("--") && *f != "--") {
-        if ["--enforce", "--watch", "--no-notify"].contains(&flag.as_str()) && known.contains(&flag.as_str()) {
+        if ["--enforce", "--watch", "--no-notify", "--json"].contains(&flag.as_str()) && known.contains(&flag.as_str()) {
             set(flag, 1);
             a = &a[1..];
             continue;
@@ -172,7 +179,20 @@ fn main() {
             }
             lines[lines.len().saturating_sub(30)..].iter().for_each(|l| println!("{l}"));
         }
+        Some("check") => {
+            let mut json = false;
+            options(rest, &["--json"], &mut |_, _| json = true);
+            std::process::exit(check::run(json));
+        }
+        Some("setup") => {
+            if let Err(e) = setup::run() {
+                fail(&e.to_string());
+            }
+        }
         Some("install") => {
+            if let Err(e) = setup::need_person("install") {
+                fail(&e.to_string());
+            }
             let (mut enforce, mut flags) = (true, vec![]);
             options(rest, &["--watch", "--no-notify", "--cpu-cap"], &mut |k, n| match k {
                 "--watch" => enforce = false,
@@ -188,7 +208,7 @@ fn main() {
                 Err(e) => fail(&e.to_string()),
             }
         }
-        Some("uninstall") => match login::uninstall() {
+        Some("uninstall") => match setup::forget().and_then(|notes| login::uninstall().map(|on| on || notes > 0)) {
             Ok(true) => println!("Ahenobarbus is off, and will no longer start at login."),
             Ok(false) => println!("It was not installed."),
             Err(e) => fail(&e.to_string()),
@@ -240,6 +260,7 @@ fn main() {
         }
         Some("__keeper") => keeper::main(),
         Some("--version" | "-V") => println!("aheno {}", env!("CARGO_PKG_VERSION")),
+        Some("help") if rest.first().is_some_and(|a| a == "agents") => print!("{}", setup::AGENTS),
         Some("help") if rest.first().is_some_and(|a| a == "options") => print!("{OPTIONS}"),
         Some("help" | "--help" | "-h") => print!("{HELP}"),
         Some(other) => fail(&format!("unknown command {other}. Try: aheno help")),
