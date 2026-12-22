@@ -285,7 +285,7 @@ fn main() {
             }
         }
         Some("hook") => {
-            let (mut slots, mut wait) = (queue::default_slots(), 300);
+            let (mut slots, mut wait) = (queue::default_slots(), 240);
             options(rest, &["--slots", "--max-wait"], &mut |k, n| match k {
                 "--slots" => slots = n.max(1) as usize,
                 _ => wait = n,

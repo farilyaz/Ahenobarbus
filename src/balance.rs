@@ -6,7 +6,7 @@ use crate::{
     queue,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env, fs, io,
     path::PathBuf,
     thread,
@@ -149,6 +149,8 @@ fn heavy_words(words: &[String]) -> Option<String> {
 struct Running {
     agent: i32,
     shell: mac::Id,
+    cpu_ns: u64,
+    stopped: bool,
 }
 
 struct Scene {
@@ -171,8 +173,11 @@ fn scene() -> Scene {
         while let Some(pid) = visit.pop() {
             let Some(p) = table.get(&pid).filter(|p| !jobs::is_agent(p)) else { continue };
             if jobs::SHELLS.contains(&p.name.as_str()) && heavy_words(&mac::args(pid)).is_some() {
-                counted.extend(jobs::tree(pid, &kids));
-                running.push(Running { agent: a.id.pid, shell: p.id });
+                let all = jobs::tree(pid, &kids);
+                let parts = || all.iter().filter_map(|k| table.get(k));
+                let (cpu_ns, stopped) = (parts().map(|k| k.cpu_ns).sum(), parts().any(|k| k.stopped));
+                running.push(Running { agent: a.id.pid, shell: p.id, cpu_ns, stopped });
+                counted.extend(all);
             } else {
                 visit.extend(kids.get(&pid).into_iter().flatten());
             }
@@ -196,6 +201,42 @@ fn scene() -> Scene {
     Scene { running, queued, agent, inside: counted.contains(&me) }
 }
 
+/// What a running job really does, measured over a few seconds.
+struct Meter {
+    at: Instant,
+    cpu_ns: u64,
+    /// Cores in use, once known.
+    cores: Option<f32>,
+    quiet_since: Option<Instant>,
+}
+
+impl Meter {
+    fn new(cpu_ns: u64) -> Self {
+        Self { at: Instant::now(), cpu_ns, cores: None, quiet_since: None }
+    }
+    fn read(&mut self, cpu_ns: u64) {
+        let nanos = self.at.elapsed().as_nanos() as f32;
+        if nanos >= 2e9 {
+            let cores = cpu_ns.saturating_sub(self.cpu_ns) as f32 / nanos;
+            self.quiet_since = if cores < 0.05 { self.quiet_since.or(Some(self.at)) } else { None };
+            (self.at, self.cpu_ns, self.cores) = (Instant::now(), cpu_ns, Some(cores));
+        }
+    }
+    fn weight(&self) -> f32 {
+        weight(self.cores, self.quiet_since.map_or(0, |t| t.elapsed().as_secs()))
+    }
+}
+
+/// How much of a heavy job this is. A command that once ran a build may now only
+/// be waiting for something, and a one-core script leaves room for others.
+fn weight(cores: Option<f32>, quiet_secs: u64) -> f32 {
+    match cores {
+        _ if quiet_secs >= 5 => 0.0,
+        Some(c) if c < 1.5 => 0.5,
+        _ => 1.0,
+    }
+}
+
 /// How many heavy jobs may run together. A calm Mac takes more than a strained one.
 fn limit(health: Health, slots: usize, cores: usize) -> usize {
     if health == Health::Calm {
@@ -209,11 +250,21 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64
 }
 
+/// Time between two commands that waited too long.
+const APART: Duration = Duration::from_secs(10);
+/// After this much longer, a command starts no matter what.
+const GIVE_UP: Duration = Duration::from_secs(60);
+
 /// Commands we let through a moment ago, that may not be running yet.
 fn granted() -> Vec<(u64, i32)> {
+    granted_within(Duration::from_secs(3)).collect()
+}
+
+fn granted_within(age: Duration) -> impl Iterator<Item = (u64, i32)> {
     let text = fs::read_to_string(crate::home().join("granted")).unwrap_or_default();
     let parse = |l: &str| l.split_once(' ').and_then(|(t, a)| Some((t.parse().ok()?, a.parse().ok()?)));
-    text.lines().filter_map(parse).filter(|(t, _): &(u64, i32)| now().saturating_sub(*t) < 3_000_000).collect()
+    let recent: Vec<_> = text.lines().filter_map(parse).collect();
+    recent.into_iter().filter(move |(t, _): &(u64, i32)| now().saturating_sub(*t) < age.as_micros() as u64)
 }
 
 /// Of those, how many have not shown up yet.
@@ -267,24 +318,33 @@ fn wait(name: &str, slots: usize, max: Duration) -> io::Result<Option<String>> {
     let _line = loop {
         match queue::try_lock("line")? {
             Some(f) => break Some(f),
-            None if since.elapsed() >= max => break None,
+            None if since.elapsed() >= max + GIVE_UP => break None,
             None => hold("other heavy commands were ahead".into())?,
         }
     };
+    let mut meters: HashMap<mac::Id, Meter> = HashMap::new();
     loop {
         let s = scene();
-        let busy = s.running.len() + s.queued + starting(&granted(), &s.running);
+        let mut busy = (s.queued + starting(&granted(), &s.running)) as f32;
+        for r in s.running.iter().filter(|r| !r.stopped) {
+            let m = meters.entry(r.shell).or_insert_with(|| Meter::new(r.cpu_ns));
+            m.read(r.cpu_ns);
+            busy += m.weight();
+        }
         let state = policy::assess(mac::vitals(), 0, policy::PAUSE_BELOW);
         let full = state.health == Health::Danger && state.cause == Cause::Memory;
         // With nothing to wait for, low memory only delays a command for a minute.
-        let blocked = busy >= limit(state.health, slots, cores) || (full && (busy > 0 || since.elapsed().as_secs() < 60));
-        if !blocked || since.elapsed() >= max {
+        let blocked =
+            busy >= limit(state.health, slots, cores) as f32 || (full && (busy > 0.0 || since.elapsed().as_secs() < 60));
+        // Commands that waited too long still start one after another.
+        let just_now = granted_within(APART).next().is_some();
+        if !blocked || (since.elapsed() >= max && !just_now) || since.elapsed() >= max + GIVE_UP {
             break;
         }
-        hold(if full { "memory was almost out".into() } else { format!("{busy} heavy job(s) were already running") })?;
+        hold(if full { "memory was almost out".into() } else { "other heavy jobs were already running".into() })?;
     }
     if let Some(agent) = first.agent {
-        let mut recent = granted();
+        let mut recent: Vec<_> = granted_within(APART).collect();
         recent.push((now(), agent));
         let text: String = recent.iter().map(|(t, a)| format!("{t} {a}\n")).collect();
         fs::write(crate::home().join("granted"), text)?;
@@ -391,6 +451,13 @@ mod tests {
         }
     }
     #[test]
+    fn a_job_weighs_what_it_uses() {
+        assert_eq!(weight(None, 0), 1.0, "unknown yet, so be careful");
+        assert_eq!(weight(Some(6.0), 0), 1.0);
+        assert_eq!(weight(Some(1.0), 0), 0.5, "one core leaves room");
+        assert_eq!((weight(Some(0.0), 3), weight(Some(0.0), 5)), (0.5, 0.0));
+    }
+    #[test]
     fn a_calm_mac_takes_more_jobs() {
         assert_eq!(limit(Health::Calm, 1, 8), 2);
         assert_eq!(limit(Health::Strained, 1, 8), 1);
@@ -398,7 +465,7 @@ mod tests {
     }
     #[test]
     fn a_command_let_through_counts_before_it_is_running() {
-        let run = |agent, start| Running { agent, shell: mac::Id { pid: 9, start } };
+        let run = |agent, start| Running { agent, shell: mac::Id { pid: 9, start }, cpu_ns: 0, stopped: false };
         assert_eq!(starting(&[(100, 1), (110, 1), (100, 2)], &[]), 3);
         assert_eq!(starting(&[(100, 1), (110, 1), (100, 2)], &[run(1, 120), run(2, 50)]), 2);
         assert_eq!(starting(&[(100, 1)], &[run(1, 120)]), 0);

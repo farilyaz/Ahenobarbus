@@ -58,9 +58,10 @@ pub fn processes() -> Table {
     all.into_iter().filter(|(pid, _)| keep.contains(pid)).collect()
 }
 
-/// `/Applications/Claude.app/Contents/…` is "Claude".
+/// `/Applications/Claude.app/Contents/…` is "Claude". The Python language ships as
+/// an app too, but nobody would look for it there.
 pub fn app_name(path: &str) -> Option<&str> {
-    path.split('/').find_map(|part| part.strip_suffix(".app"))
+    path.split('/').find_map(|part| part.strip_suffix(".app")).filter(|a| *a != "Python")
 }
 
 fn nice_name(agent: &str) -> &str {
@@ -179,6 +180,7 @@ mod tests {
     fn apps_are_named_like_people_know_them() {
         assert_eq!(app_name("/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/x"), Some("Claude"));
         assert_eq!(app_name("/usr/bin/make"), None);
+        assert_eq!(app_name("/x/Python.framework/Resources/Python.app/Contents/MacOS/Python"), None);
         assert_eq!(label("codex", Some("ChatGPT")), "Codex app");
         assert_eq!(label("claude", Some("Claude")), "Claude app");
         assert_eq!(label("claude", Some("iTerm")), "Claude Code");

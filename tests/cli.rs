@@ -52,7 +52,8 @@ impl Lab {
         let dir = temp(name);
         fs::write(dir.join("vitals"), CALM).unwrap();
         let secs = format!("300.{}{n}", std::process::id());
-        let script = format!("'{BIN}' run --slots 2 sleep {secs}1 & sleep 0.4; '{BIN}' run --slots 2 sleep {secs}2 & wait");
+        let one = format!("until pgrep -xf 'sleep {secs}1' > /dev/null; do sleep 0.05; done; sleep 0.1");
+        let script = format!("'{BIN}' run --slots 2 sleep {secs}1 & {one}; '{BIN}' run --slots 2 sleep {secs}2 & wait");
         let agent = Command::new("sh")
             .args(["-c", &script])
             .env("AHENO_HOME", &dir)
@@ -435,5 +436,27 @@ fn no_new_agents_when_memory_is_gone() {
     assert_eq!(ask(CALM), "");
     assert_eq!(ask(HOT), "", "heat alone does not stop new agents");
     assert!(ask(DANGER).contains(r#""permissionDecision":"deny""#));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn commands_that_waited_too_long_do_not_start_together() {
+    let dir = fs::canonicalize(temp("herd")).unwrap();
+    fs::write(dir.join("vitals"), HOT).unwrap();
+    // A job that never ends and keeps two cores busy.
+    let spin = "sh -c 'make() { while :; do :; done & while :; do :; done; }; make'";
+    let mut long = agent(&dir, "long", spin);
+    let hook = format!("'{BIN}' hook --slots 1 --max-wait 2");
+    let ask = format!(
+        r#"cd '{}'; echo '{{"tool_name":"Bash","tool_input":{{"command":"make"}}}}' | {hook} > /dev/null; date +%s >> at"#,
+        dir.display()
+    );
+    sleep(Duration::from_millis(500));
+    let mut two: Vec<_> = (0..2).map(|n| agent(&dir, &format!("w{n}"), &ask)).collect();
+    two.iter_mut().for_each(|a| assert!(a.wait().unwrap().success()));
+    sh(&format!("pkill -f '{}/long.sh'; pkill -f 'make.*while :; do :; done'", dir.display()));
+    let _ = long.wait();
+    let at: Vec<i64> = fs::read_to_string(dir.join("at")).unwrap().lines().map(|l| l.parse().unwrap()).collect();
+    assert!(at.len() == 2 && at[1] - at[0] >= 9, "{at:?}");
     fs::remove_dir_all(dir).unwrap();
 }

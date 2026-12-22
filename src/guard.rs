@@ -336,8 +336,10 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 (w, format!("{} (pid {}, {} MB)", w.name, id.pid, w.mem >> 20))
             };
             let action = policy::decide(state, &list, o.max_pause);
-            // Give macOS time to react before taking another step.
-            quiet_until = Instant::now() + tick * if action == Action::Wait { 0 } else { 3 };
+            // Cooling takes a while, so look at the effect of each step first. A
+            // swarm can fill memory within seconds, so there we keep going.
+            let urgent = state.cause == Cause::Memory && state.health == Health::Danger;
+            quiet_until = Instant::now() + tick * if action == Action::Wait || urgent { 0 } else { 3 };
             match action {
                 Action::Slow(id) | Action::Pause(id) if !o.enforce => {
                     let verb = if matches!(action, Action::Slow(_)) { "slow" } else { "pause" };

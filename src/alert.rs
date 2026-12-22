@@ -43,7 +43,7 @@ impl Alerts {
     /// Have too many agents been working for long enough to mention?
     pub fn too_many(&mut self, busy: usize, max: usize) -> bool {
         self.crowded = if busy > max { self.crowded.saturating_add(1) } else { 0 };
-        self.crowded == SUSTAINED / 2
+        self.crowded == 3
     }
 
     fn due(&mut self, kind: Kind, now: Instant) -> bool {
