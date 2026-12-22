@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the npm package in target/npm, for Apple silicon and Intel.
 # Then publish it with: npm publish ./target/npm
+# npm does not accept the name "aheno": too similar to "hono".
 set -eu
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -16,7 +17,7 @@ cp LICENSE target/npm/
 sed 's#(assets/#(https://raw.githubusercontent.com/farilyaz/Ahenobarbus/main/assets/#; s#(LICENSE)#(https://github.com/farilyaz/Ahenobarbus/blob/main/LICENSE)#g' README.md > target/npm/README.md
 cat > target/npm/package.json <<JSON
 {
-  "name": "aheno",
+  "name": "ahenobarbus",
   "version": "$version",
   "description": "Run many AI agents without freezing your Mac",
   "keywords": ["macos", "ai-agents", "claude-code", "codex", "cpu", "memory", "cli"],
@@ -27,8 +28,8 @@ cat > target/npm/package.json <<JSON
   "author": "farilyaz",
   "os": ["darwin"],
   "cpu": ["arm64", "x64"],
-  "bin": { "aheno": "bin/aheno" },
+  "bin": { "aheno": "bin/aheno", "ahenobarbus": "bin/aheno" },
   "files": ["bin"]
 }
 JSON
-echo "Ready: target/npm (aheno $version)"
+echo "Ready: target/npm (ahenobarbus $version)"
