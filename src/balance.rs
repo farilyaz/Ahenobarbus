@@ -232,7 +232,7 @@ impl Meter {
 
 /// How much of a heavy job this is. A command that once ran a build may now only
 /// be waiting for something, and a one-core script leaves room for others. That
-/// only shows while the Mac has CPU to spare: on a full one, every job gets little.
+/// only counts on a calm Mac with CPU to spare: on a full one, every job gets little.
 fn weight(cores: Option<f32>, spare: bool, quiet_secs: u64) -> f32 {
     match cores {
         _ if quiet_secs >= 5 => 0.0,
@@ -350,12 +350,14 @@ fn wait_in_line(name: &str, slots: usize, max: Duration) -> io::Result<Turn> {
             (ticks, ticks_at) = (new, Instant::now());
         }
         let s = scene();
+        let state = policy::assess(mac::vitals(), 0, policy::PAUSE_BELOW);
+        let roomy = spare && !strict && state.health == Health::Calm;
         let mut busy = (s.queued + starting(&granted(), &s.running)) as f32;
         for r in s.running.iter().filter(|r| !r.stopped) {
             let m = meters.entry(r.shell).or_insert_with(|| Meter::new(r.cpu_ns));
             m.read(r.cpu_ns);
-            // Strict means one at a time, however light it looks.
-            busy += if strict { m.weight(false) } else { m.weight(spare) };
+            // Strict or strained means one at a time, however light it looks.
+            busy += m.weight(roomy);
         }
         if strict {
             let why = if busy > 0.0 { Some("another heavy job was running") } else { mode::no_room().map(|s| s.why) };
@@ -366,7 +368,6 @@ fn wait_in_line(name: &str, slots: usize, max: Duration) -> io::Result<Turn> {
             hold(why.into())?;
             continue;
         }
-        let state = policy::assess(mac::vitals(), 0, policy::PAUSE_BELOW);
         let full = state.health == Health::Danger && state.cause == Cause::Memory;
         // With nothing to wait for, low memory only delays a command for a minute.
         let blocked =
