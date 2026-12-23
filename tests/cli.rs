@@ -247,19 +247,23 @@ fn only_low_memory_holds_a_job_back() {
 }
 
 #[test]
-fn notifies_once_about_each_problem() {
+fn only_a_crisis_that_lasts_notifies_and_only_once() {
     let mut lab = Lab::new("notes", 10);
     lab.guard(true);
-    let notes = lab.dir.join("notes");
-    let read = || fs::read_to_string(&notes).unwrap_or_default();
-    wait_for("the CPU note", || read().contains("CPU is at 91%: That is over your 75% cap."));
+    let read = |file: &str| fs::read_to_string(lab.dir.join(file)).unwrap_or_default();
+    wait_for("the CPU line in the log", || read("history.log").contains("CPU at 91%, over your 75% cap"));
+    // Little memory and heat, but no crisis: jobs are held back in silence.
+    lab.set("2 12 0 2");
+    wait_for("the newest job to pause", || lab.paused(2));
+    sleep(Duration::from_millis(800));
+    assert_eq!(read("notes"), "");
     lab.set(DANGER);
-    wait_for("the memory and pause notes", || read().contains("running out of memory") && read().contains("Paused sleep"));
+    wait_for("the note", || read("notes").starts_with("ahenobarbus: Memory is almost gone: "));
     lab.set(CALM);
     wait_for("job to resume", || !lab.paused(2));
     lab.set(DANGER);
     sleep(Duration::from_millis(800));
-    assert_eq!(read().lines().count(), 3, "no repeats:\n{}", read());
+    assert_eq!(read("notes").lines().count(), 1, "no repeats:\n{}", read("notes"));
 }
 
 #[test]
@@ -467,17 +471,18 @@ fn your_own_programs_are_paused_last_and_come_back_first() {
 }
 
 #[test]
-fn too_many_agents_cause_one_alert_with_names() {
+fn too_many_agents_are_logged_once_without_a_notification() {
     let dir = fs::canonicalize(temp("crowd")).unwrap();
     fs::write(dir.join("vitals"), CALM).unwrap();
     // Each keeps a core a little busy.
     let work = "while :; do n=0; while [ $n -lt 4000 ]; do n=$((n+1)); done; sleep 0.03; done";
     let _all: Vec<_> = (0..3).map(|k| agent(&dir, &format!("a{k}"), work)).collect();
     let _guard = guard_of(&dir, &["--max-agents", "2"]);
-    let notes = || fs::read_to_string(dir.join("notes")).unwrap_or_default();
-    wait_for("the alert", || notes().contains("3 agents are working at once: 3 in Claude Code"));
+    let log = || fs::read_to_string(dir.join("history.log")).unwrap_or_default();
+    wait_for("the line", || log().contains("3 agents are working at once: 3 in Claude Code"));
     sleep(Duration::from_millis(800));
-    assert_eq!(notes().matches("working at once:").count(), 1, "{}", notes());
+    assert_eq!(log().matches("working at once:").count(), 1, "{}", log());
+    assert!(!dir.join("notes").exists());
     fs::remove_dir_all(dir).unwrap();
 }
 

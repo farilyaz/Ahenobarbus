@@ -74,6 +74,24 @@ pub fn assess(v: Vitals, swap_growth: u64, pause_below: i32) -> State {
     }
 }
 
+/// The only things worth interrupting a person for: the Mac is about to hang or
+/// shut down. Everything milder is handled in silence. `stalls`: how often it
+/// stood still in the last half minute.
+pub fn crisis(v: Vitals, swap_growth: u64, stalls: usize) -> Option<(Cause, &'static str)> {
+    if v.level >= 4 || v.free_pct <= ALMOST_NOTHING {
+        Some((Cause::Memory, "Memory is almost gone"))
+    } else if v.disk_mb < SMALL_DISK / 5 && swap_growth >= 64 << 20 {
+        Some((Cause::Memory, "The disk is almost full"))
+    } else if stalls >= 3 {
+        Some((Cause::Memory, "Your Mac keeps freezing"))
+    } else if v.thermal >= 3 {
+        Some((Cause::Heat, "Your Mac is far too hot"))
+    } else {
+        None
+    }
+}
+const ALMOST_NOTHING: i32 = 7;
+
 /// Strict mode keeps CPU below 90%, so it has to act before that.
 pub const CPU_STOP: u32 = 85;
 const CPU_HIGH: u32 = 70;
@@ -306,6 +324,19 @@ mod tests {
         v(4, 5, 0)
     }
 
+    #[test]
+    fn only_a_crisis_is_worth_a_notification() {
+        let v = |level, free_pct, thermal, disk_mb| Vitals { level, free_pct, swap_used: 8 << 30, thermal, disk_mb };
+        let fine = v(2, 28, 0, 99_999);
+        for (quiet, growth, stalls) in
+            [(fine, 2 << 30, 0), (fine, 0, 2), (v(2, 12, 2, 99_999), 1 << 30, 0), (v(1, 80, 0, 900), 0, 0)]
+        {
+            assert_eq!(crisis(quiet, growth, stalls), None, "{quiet:?}");
+        }
+        assert!(crisis(v(4, 28, 0, 99_999), 0, 0).is_some() && crisis(v(2, 7, 0, 99_999), 0, 0).is_some());
+        assert!(crisis(v(2, 28, 0, 900), 1 << 30, 0).is_some() && crisis(fine, 0, 3).is_some());
+        assert_eq!(crisis(v(1, 80, 3, 99_999), 0, 0).unwrap().0, Cause::Heat);
+    }
     #[test]
     fn a_small_mac_at_warning_level_is_not_in_danger() {
         assert_eq!(v(2, 40, 0).health, Health::Calm);

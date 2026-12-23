@@ -59,11 +59,11 @@ const HELP: &str = "
 
 const OPTIONS: &str = "
   aheno install
-    --watch                  only watch and notify, never act
-    --cpu-cap <percent>      notify when CPU stays above this (default: 75)
+    --watch                  only watch and write a log, never act
+    --cpu-cap <percent>      note in the log when CPU stays above this (default: 75)
     --max-agents <n>         more working at once is too many (default: 1 per 2 GB of memory)
     --agents-only            never hold back your own builds and scripts
-    --no-notify              no notifications
+    --no-notify              no notifications, not even in a crisis
 
   aheno guard
     --enforce                really slow or pause heavy agent jobs, then undo it
@@ -280,7 +280,7 @@ fn main() {
             }
             match login::install(&flags) {
                 Ok(()) if enforce => println!("ahenobarbus is on, and will start at login."),
-                Ok(()) => println!("ahenobarbus is watching, and will start at login. It will notify you, but not act."),
+                Ok(()) => println!("ahenobarbus is watching, and will start at login. It writes a log, but does not act."),
                 Err(e) => fail(&e.to_string()),
             }
         }

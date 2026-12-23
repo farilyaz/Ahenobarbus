@@ -1,7 +1,7 @@
 //! Watches the Mac and pauses the newest heavy job before everything freezes.
 use crate::{
     agents::{self, App},
-    alert::{Alerts, Kind},
+    alert::Alerts,
     jobs::{self, Table, Work},
     keeper::Keeper,
     mac::{self, Id},
@@ -49,6 +49,11 @@ const SETTLE: u32 = 10;
 const TENSE: Duration = Duration::from_millis(250);
 /// Waking up this much too late means that everything else stalls too.
 const STALL: Duration = Duration::from_millis(200);
+/// Longer than this is one you feel.
+const FREEZE: Duration = Duration::from_secs(1);
+/// Checks that a crisis has to last before you hear about it. Holding jobs back
+/// often ends it sooner.
+const CRISIS: u32 = 5;
 
 #[derive(Default)]
 struct Touched {
@@ -237,6 +242,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     // Since when nothing helps, and how much CPU everything had used by then.
     let mut stuck: Option<(Instant, HashMap<Id, u64>)> = None;
     let mut asked_help = false;
+    let mut freezes: Vec<Instant> = vec![];
+    // The same for a crisis.
+    let mut crisis: Option<(Instant, HashMap<Id, u64>)> = None;
     println!(
         "watching{}",
         if o.enforce { ". Heavy agent jobs may be slowed or paused for a while." } else { " only. Add --enforce to let it act." }
@@ -269,19 +277,6 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             }
             last_health = Some(now.why);
         }
-        if now.health == Health::Danger && now.cause != Cause::Cpu {
-            let (kind, title) = match now.cause {
-                Cause::Heat if strict => (Kind::Heat, "Your Mac is getting warm"),
-                Cause::Heat => (Kind::Heat, "Your Mac is overheating"),
-                _ => (Kind::Memory, "Your Mac is running out of memory"),
-            };
-            let text = if o.enforce {
-                "ahenobarbus is holding back the newest agent jobs."
-            } else {
-                "Run `aheno` to see what is using it."
-            };
-            alerts.send(kind, title, text);
-        }
         if now.health != Health::Calm {
             let checks = if now.cause == Cause::Cpu { 3 } else { SETTLE };
             settled_at = settled_at.max(Instant::now() + tick * checks);
@@ -299,6 +294,33 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         };
 
         let table = agents::processes();
+        freezes.retain(|at| at.elapsed() < Duration::from_secs(30));
+        if late >= FREEZE && !testing {
+            freezes.push(Instant::now());
+        }
+        if let Some((cause, title)) = policy::crisis(vitals, growth, freezes.len()) {
+            let (since, before) =
+                crisis.get_or_insert_with(|| (Instant::now(), table.values().map(|p| (p.id, p.cpu_ns)).collect()));
+            if since.elapsed() >= tick * CRISIS {
+                let text = match cause {
+                    Cause::Heat => {
+                        busiest_app(&table, before).map(|app| format!("{app} uses the most CPU. Closing it cools your Mac down."))
+                    }
+                    _ => biggest_app(&table).map(|(app, mem)| {
+                        format!(
+                            "{app} uses the most memory, {:.1} GB. Closing it helps the most.",
+                            mem as f64 / (1u64 << 30) as f64
+                        )
+                    }),
+                };
+                let text = text.unwrap_or("Save your work, and close what you do not need.".into());
+                if alerts.send(&format!("ahenobarbus: {title}"), &text) {
+                    say(&format!("notified you: {title}. {text}"));
+                }
+            }
+        } else {
+            crisis = None;
+        }
         if o.only.is_none() && (agents_at.elapsed() >= tick * 2 || agent_cpu.is_empty()) {
             let found = agents::find(&table);
             apps = agents::apps(&agent_cpu, &found, agents_at.elapsed().as_nanos() as u64);
@@ -309,12 +331,6 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 crowded = true;
                 let who = agents::summary(&apps);
                 say(&format!("{busy} agents are working at once: {who}"));
-                let text = if o.enforce {
-                    "The newest jobs will give way if your Mac struggles."
-                } else {
-                    "Your Mac may start to struggle."
-                };
-                alerts.send(Kind::Crowd, &format!("{busy} agents are working at once"), &format!("{who}. {text}"));
             }
             crowded &= busy > o.max_agents;
         }
@@ -373,11 +389,6 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             if alerts.cpu_over(total_cpu, o.cpu_cap) {
                 let who = busiest.map_or("No agent job stands out.".into(), |(_, name)| format!("Busiest agent job: {name}."));
                 say(&format!("CPU at {total_cpu}%, over your {}% cap. {who}", o.cpu_cap));
-                alerts.send(
-                    Kind::Cpu,
-                    &format!("CPU is at {total_cpu}%"),
-                    &format!("That is over your {}% cap. {who}", o.cpu_cap),
-                );
             }
         }
         cpu = now_cpu;
@@ -496,7 +507,6 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                         continue;
                     }
                     say(&format!("paused {name}: {}", state.why));
-                    alerts.send(Kind::Paused, &format!("Paused {}", w.name), "It will carry on by itself. Nothing was lost.");
                     t.held.insert(id, Held { name, local: w.local, members, since: Instant::now() });
                 }
                 Action::Resume(id) => {
@@ -522,21 +532,11 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                             asked_help = true;
                             let app = busiest_app(&table, before).unwrap_or("Something else".into());
                             say(&format!("still hot, and nothing left to hold back. {app} uses the most CPU"));
-                            alerts.send(
-                                Kind::Help,
-                                "Your Mac is still hot",
-                                &format!("{app} uses the most CPU. Closing it or turning on Low Power Mode cools it down."),
-                            );
                         }
                     } else if let Some((app, mem)) = biggest_app(&table).filter(|_| long && !asked_help) {
                         asked_help = true;
                         let gb = mem as f64 / (1u64 << 30) as f64;
                         say(&format!("nothing left to hold back. {app} uses the most memory: {gb:.1} GB"));
-                        alerts.send(
-                            Kind::Help,
-                            "Your Mac needs your help",
-                            &format!("{app} uses {gb:.1} GB. Closing it helps the most."),
-                        );
                     }
                 }
                 Action::Wait => (stuck, asked_help, steps) = (None, false, 0),

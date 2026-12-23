@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Almost no notifications: only when your Mac is close to freezing, at most one every 30 minutes, and it names the app to close. The rest is in `aheno log`
+
 ## 0.2.1
 
 - `aheno` opens the live dashboard. `aheno status` prints it once, and so does `aheno` in scripts

@@ -11,12 +11,12 @@ On a small Mac, macOS can report a memory "warning" while everything feels fine,
 | The fast cores were busy for long (about 20 seconds or more) | Moves busy agent jobs to the efficient cores, newest first, one every 5 seconds or so. Gives them back one by one after a rest |
 | macOS reports extra heat | Moves every busy agent job except the oldest to the slower, cooler cores |
 | macOS reports that it is hot | Moves the oldest there too, then pauses the newest, one at a time |
-| Still hot, with nothing left to hold back | Names the app that uses the most CPU, and suggests Low Power Mode |
+| Still hot, with nothing left to hold back | Writes in the log which app uses the most CPU |
 | Less than 25% of memory is free | Slows the newest busy job, so that older ones can finish and free theirs |
 | 15% or less of memory is free | Pauses the newest job |
 | Swap grows by 768 MB in about 10 seconds | Pauses the newest job |
 | macOS reports critical memory pressure | Pauses the newest job |
-| More agents work at once than `--max-agents`, and CPU is over your cap | Alerts you, and slows the newest busy jobs |
+| More agents work at once than `--max-agents`, and CPU is over your cap | Slows the newest busy jobs |
 
 When things get tense it looks four times a second. If memory is running out it pauses half of the agent jobs at once, because a swarm can fill it within seconds. It also acts when it notices that your Mac is stalling. Otherwise it waits about 3 seconds between steps to see the effect. It undoes a step once things have been calm for 10 seconds.
 
@@ -111,7 +111,14 @@ By default `aheno run` allows one heavy job at a time for every 8 GB of memory. 
 
 ## Notifications
 
-You hear about: CPU over your cap for about 10 seconds, too many agents working at once, overheating, low memory, a paused job, and when only closing an app would help. Each kind comes at most once every 5 minutes. The CPU cap only notifies, because a healthy build may use the whole CPU.
+Slowing and pausing jobs happens in silence. You only hear about a crisis that lasts more than 5 seconds, at most once every 30 minutes, with the app to close:
+
+- 7% or less of memory is free, or macOS reports critical memory pressure
+- swap is about to fill the disk
+- the Mac froze for a second or more, three times within half a minute
+- macOS reports that the Mac is very hot
+
+Everything else is in `aheno log`, also when CPU stays over your cap. The cap never holds anything back, because a healthy build may use the whole CPU.
 
 ```sh
 aheno notify                  # try one

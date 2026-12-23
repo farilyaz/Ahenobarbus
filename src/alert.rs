@@ -1,6 +1,5 @@
-//! Mac notifications, kept rare enough that you never want to turn them off.
+//! Mac notifications: silence, unless your Mac is close to freezing.
 use std::{
-    collections::HashMap,
     env, fs,
     io::Write,
     process::{Command, Stdio},
@@ -8,30 +7,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-const COOLDOWN: Duration = Duration::from_secs(300);
+/// One for everything together.
+const COOLDOWN: Duration = Duration::from_secs(30 * 60);
 /// CPU must stay over the cap for this many checks. Short bursts are normal.
 const SUSTAINED: u32 = 10;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Kind {
-    Cpu,
-    Crowd,
-    Heat,
-    Memory,
-    Paused,
-    Help,
-}
 
 pub struct Alerts {
     pub enabled: bool,
     over: u32,
     crowded: u32,
-    last: HashMap<Kind, Instant>,
+    last: Option<Instant>,
 }
 
 impl Alerts {
     pub fn new(enabled: bool) -> Self {
-        Self { enabled, over: 0, crowded: 0, last: HashMap::new() }
+        Self { enabled, over: 0, crowded: 0, last: None }
     }
 
     /// Has CPU just been over the cap for long enough to mention?
@@ -46,18 +36,21 @@ impl Alerts {
         self.crowded == 3
     }
 
-    fn due(&mut self, kind: Kind, now: Instant) -> bool {
-        if self.last.get(&kind).is_some_and(|t| now.duration_since(*t) < COOLDOWN) {
-            return false;
+    fn due(&mut self, now: Instant) -> bool {
+        let due = self.last.is_none_or(|t| now.duration_since(t) >= COOLDOWN);
+        if due {
+            self.last = Some(now);
         }
-        self.last.insert(kind, now);
-        true
+        due
     }
 
-    pub fn send(&mut self, kind: Kind, title: &str, text: &str) {
-        if self.enabled && self.due(kind, Instant::now()) {
+    /// Only for a crisis. True if it was shown.
+    pub fn send(&mut self, title: &str, text: &str) -> bool {
+        let show_it = self.enabled && self.due(Instant::now());
+        if show_it {
             show(title, text);
         }
+        show_it
     }
 }
 
@@ -83,7 +76,7 @@ fn show(title: &str, text: &str) {
 }
 
 pub fn test() {
-    show("ahenobarbus", "Notifications work. You will only hear from me when it matters.");
+    show("ahenobarbus", "Notifications work. You only hear from me when your Mac is close to freezing.");
     thread::sleep(Duration::from_secs(1));
 }
 
@@ -107,11 +100,10 @@ mod tests {
         assert_eq!((0..50).filter(|_| a.too_many(5, 4)).count(), 1);
     }
     #[test]
-    fn each_kind_waits_five_minutes() {
+    fn at_most_one_every_half_hour() {
         let (mut a, now) = (Alerts::new(true), Instant::now());
-        assert!(a.due(Kind::Cpu, now));
-        assert!(!a.due(Kind::Cpu, now + Duration::from_secs(299)));
-        assert!(a.due(Kind::Heat, now), "kinds are separate");
-        assert!(a.due(Kind::Cpu, now + Duration::from_secs(300)));
+        assert!(a.due(now));
+        assert!(!a.due(now + Duration::from_secs(1799)));
+        assert!(a.due(now + Duration::from_secs(1800)));
     }
 }
