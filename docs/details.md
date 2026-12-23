@@ -111,12 +111,12 @@ By default `aheno run` allows one heavy job at a time for every 8 GB of memory. 
 
 ## Notifications
 
-Slowing and pausing jobs happens in silence. You only hear about a crisis that lasts more than 5 seconds, at most once every 30 minutes, with the app to close:
+Slowing and pausing jobs happens in silence. You only hear about it when your Mac is about to crash and holding jobs back did not help within 10 seconds. That is at most once a day, with the app to close:
 
-- 7% or less of memory is free, or macOS reports critical memory pressure
+- 4% or less of memory is free, or 10% or less while macOS reports critical memory pressure
 - swap is about to fill the disk
-- the Mac froze for a second or more, three times within half a minute
-- macOS reports that the Mac is very hot
+- the Mac froze for two seconds or more, three times within half a minute
+- macOS reports that the Mac is close to shutting down from heat
 
 Everything else is in `aheno log`, also when CPU stays over your cap. The cap never holds anything back, because a healthy build may use the whole CPU.
 

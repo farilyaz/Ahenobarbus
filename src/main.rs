@@ -63,7 +63,7 @@ const OPTIONS: &str = "
     --cpu-cap <percent>      note in the log when CPU stays above this (default: 75)
     --max-agents <n>         more working at once is too many (default: 1 per 2 GB of memory)
     --agents-only            never hold back your own builds and scripts
-    --no-notify              no notifications, not even in a crisis
+    --no-notify              no notifications, not even before a crash
 
   aheno guard
     --enforce                really slow or pause heavy agent jobs, then undo it

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Almost no notifications: only when your Mac is close to freezing, at most one every 30 minutes, and it names the app to close. The rest is in `aheno log`
+- Almost no notifications: only when your Mac is about to crash, at most one a day, and it names the app to close. The rest is in `aheno log`
 
 ## 0.2.1
 

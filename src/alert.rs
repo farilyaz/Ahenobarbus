@@ -1,4 +1,4 @@
-//! Mac notifications: silence, unless your Mac is close to freezing.
+//! Mac notifications: silence, unless your Mac is about to crash.
 use std::{
     env, fs,
     io::Write,
@@ -8,7 +8,7 @@ use std::{
 };
 
 /// One for everything together.
-const COOLDOWN: Duration = Duration::from_secs(30 * 60);
+const COOLDOWN: Duration = Duration::from_secs(24 * 60 * 60);
 /// CPU must stay over the cap for this many checks. Short bursts are normal.
 const SUSTAINED: u32 = 10;
 
@@ -76,7 +76,7 @@ fn show(title: &str, text: &str) {
 }
 
 pub fn test() {
-    show("ahenobarbus", "Notifications work. You only hear from me when your Mac is close to freezing.");
+    show("ahenobarbus", "Notifications work. You only hear from me when your Mac is about to crash.");
     thread::sleep(Duration::from_secs(1));
 }
 
@@ -100,10 +100,10 @@ mod tests {
         assert_eq!((0..50).filter(|_| a.too_many(5, 4)).count(), 1);
     }
     #[test]
-    fn at_most_one_every_half_hour() {
+    fn at_most_one_a_day() {
         let (mut a, now) = (Alerts::new(true), Instant::now());
         assert!(a.due(now));
-        assert!(!a.due(now + Duration::from_secs(1799)));
-        assert!(a.due(now + Duration::from_secs(1800)));
+        assert!(!a.due(now + Duration::from_secs(86_399)));
+        assert!(a.due(now + Duration::from_secs(86_400)));
     }
 }

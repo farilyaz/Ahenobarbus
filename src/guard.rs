@@ -49,11 +49,11 @@ const SETTLE: u32 = 10;
 const TENSE: Duration = Duration::from_millis(250);
 /// Waking up this much too late means that everything else stalls too.
 const STALL: Duration = Duration::from_millis(200);
-/// Longer than this is one you feel.
-const FREEZE: Duration = Duration::from_secs(1);
+/// This long is close to a hang.
+const FREEZE: Duration = Duration::from_secs(2);
 /// Checks that a crisis has to last before you hear about it. Holding jobs back
 /// often ends it sooner.
-const CRISIS: u32 = 5;
+const CRISIS: u32 = 10;
 
 #[derive(Default)]
 struct Touched {
