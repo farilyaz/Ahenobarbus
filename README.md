@@ -9,7 +9,7 @@ Run many Claude Code and Codex agents at once, without the freezing and overheat
 [![CI](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml/badge.svg)](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-<img src="assets/demo.gif" width="480" alt="The live dashboard: six agents in three apps share a Mac. As it heats up, new jobs wait and the newest are slowed">
+<img src="assets/demo.gif" width="400" alt="The live dashboard: six agents in three apps share a Mac. As it heats up, new jobs wait and the newest are slowed">
 
 <sub>`aheno demo`, with made-up data</sub>
 
