@@ -2,6 +2,8 @@
 
 ## 0.2.0
 
+Tested on one M2 MacBook Air with 8 GB. The Intel version is built, but nobody has run it on an Intel Mac yet.
+
 - One-command install, without Rust: a download of about 0.3 MB for your chip, checked before it is installed
 - The program is about a fifth smaller
 - It notices when the disk is almost too full for swap, which is when macOS starts to kill programs

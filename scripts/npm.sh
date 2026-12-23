@@ -10,11 +10,13 @@ CARGO_ENCODED_RUSTFLAGS=$(printf -- '--remap-path-prefix=%s=/build\037--remap-pa
 export CARGO_ENCODED_RUSTFLAGS
 rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1
 cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+# Start empty, or old files would be published too.
+rm -rf target/npm
 mkdir -p target/npm/bin
 lipo -create -output target/npm/bin/aheno target/aarch64-apple-darwin/release/aheno target/x86_64-apple-darwin/release/aheno
 codesign --force --sign - target/npm/bin/aheno
 cp LICENSE target/npm/
-sed 's#(assets/#(https://raw.githubusercontent.com/farilyaz/ahenobarbus/main/assets/#; s#src="assets/#src="https://raw.githubusercontent.com/farilyaz/ahenobarbus/main/assets/#; s#(docs/#(https://github.com/farilyaz/ahenobarbus/blob/main/docs/#g; s#(LICENSE)#(https://github.com/farilyaz/ahenobarbus/blob/main/LICENSE)#g' README.md > target/npm/README.md
+sed 's#(assets/#(https://raw.githubusercontent.com/farilyaz/ahenobarbus/main/assets/#; s#src="assets/#src="https://raw.githubusercontent.com/farilyaz/ahenobarbus/main/assets/#; s#(docs/#(https://github.com/farilyaz/ahenobarbus/blob/main/docs/#g; s#(CHANGELOG.md)#(https://github.com/farilyaz/ahenobarbus/blob/main/CHANGELOG.md)#; s#(LICENSE)#(https://github.com/farilyaz/ahenobarbus/blob/main/LICENSE)#g' README.md > target/npm/README.md
 cat > target/npm/package.json <<JSON
 {
   "name": "ahenobarbus",
