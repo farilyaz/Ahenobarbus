@@ -70,7 +70,7 @@ Every line is a name, a graph and a value.
 - **memory:** how full it is. It turns amber, then red, as it runs out.
 - **heat:** the fuse burns towards the bomb as macOS reports more heat.
 - **Apps:** one square per agent. Working ones pulse. Codex runs several agents in one program, so Ahenobarbus counts its open conversation files. It never reads them.
-- **Jobs:** every job is a train. More CPU makes it longer, slowed ones crawl, paused and waiting ones stand still. The number is its share of the whole Mac.
+- **Jobs:** every job is a train. More CPU makes it longer, slowed ones crawl, waiting ones stand still. The number is its share of the whole Mac. Only the five biggest are listed, and paused ones are only counted.
 
 ## Agents
 

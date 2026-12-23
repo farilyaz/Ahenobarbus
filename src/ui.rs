@@ -20,6 +20,8 @@ use std::{
 };
 
 pub const CPU_CAP: u32 = 75;
+/// More rows than this are only counted.
+const JOBS: usize = 5;
 const LABEL: usize = 18;
 const WIDTH: usize = 64;
 /// Where the graphs start, and where the values do.
@@ -132,11 +134,30 @@ impl Row {
     }
 }
 
-/// Joins jobs that only differ in number. Oldest first within each state, so
-/// rows stay in place while their numbers change.
-fn group(jobs: Vec<Row>, limit: usize) -> (Vec<Row>, usize) {
+/// How many jobs there are in all, listed or not.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Count {
+    running: usize,
+    paused: usize,
+    waiting: usize,
+    /// Left out of the list. Paused ones do nothing, so they are never in it.
+    more: usize,
+}
+
+/// Joins jobs that only differ in number, and keeps the biggest. Oldest first
+/// within each state, so rows stay in place while their numbers change.
+fn group(jobs: Vec<Row>, limit: usize) -> (Vec<Row>, Count) {
+    let mut count = Count::default();
     let mut rows: Vec<Row> = vec![];
     for j in jobs {
+        match j.state {
+            State::Working | State::Slowed => count.running += 1,
+            State::Waiting => count.waiting += 1,
+            State::Paused => {
+                count.paused += 1;
+                continue;
+            }
+        }
         match rows.iter_mut().find(|r| (&r.name, r.state, r.local) == (&j.name, j.state, j.local)) {
             Some(r) => {
                 r.count += 1;
@@ -148,10 +169,10 @@ fn group(jobs: Vec<Row>, limit: usize) -> (Vec<Row>, usize) {
         }
     }
     rows.sort_by_key(|r| std::cmp::Reverse((r.cpu * 80.0) as u64 + (r.mem >> 20)));
-    let hidden = rows.iter().skip(limit).map(|r| r.count).sum();
+    count.more = rows.iter().skip(limit).map(|r| r.count).sum();
     rows.truncate(limit);
     rows.sort_by_key(|r| (r.state, r.start, r.pid));
-    (rows, hidden)
+    (rows, count)
 }
 
 #[derive(Clone)]
@@ -165,8 +186,7 @@ struct View {
     strict: bool,
     apps: Vec<App>,
     rows: Vec<Row>,
-    /// Smaller jobs that are not listed.
-    hidden: usize,
+    count: Count,
 }
 
 pub fn heat(level: u64) -> &'static str {
@@ -208,7 +228,11 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
         parts[2].push(Line::default().say(2, "no agents", DIM));
     }
 
-    parts.push(vec![]);
+    let c = v.count;
+    let all = [(c.running, "running"), (c.paused, "paused"), (c.waiting, "waiting")];
+    let all: Vec<String> = all.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
+    let all = if all.is_empty() { "none".into() } else { all.join(", ") };
+    parts.push(vec![Line::default().say(2, "background jobs", DIM).say(GRAPH, &all, DIM)]);
     for r in &v.rows {
         // Same train for every job. Slowed ones move slower, held ones stand still.
         let pace = match r.state {
@@ -230,14 +254,11 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
         let (value, i) = r.value();
         parts[3].push(row(&name, if r.state == State::Working { BRIGHT } else { SOFT }, cells, &value, i).dimmed(r.light));
     }
-    if v.rows.is_empty() {
-        parts[3].push(Line::default().say(2, "no jobs", DIM));
+    if c.more > 0 {
+        parts[3].push(Line::default().say(2, &format!("+ {} more", c.more), DIM));
     }
 
-    let mut foot = format!("guard {}{}", v.guard, if v.strict { ", strict" } else { "" });
-    if v.hidden > 0 {
-        foot = format!("+{} more, {foot}", v.hidden);
-    }
+    let foot = format!("guard {}{}", v.guard, if v.strict { ", strict" } else { "" });
     parts.push(vec![Line::default().say(2, &foot, ink(Hue::White, 0.3))]);
 
     // A short terminal gets no empty lines, so that the jobs still fit.
@@ -272,7 +293,7 @@ fn settings() -> (u32, bool) {
 }
 
 /// Looks twice, `gap` apart, because CPU use only exists over time.
-fn look(gap: Duration, services: &HashSet<i32>, limit: usize) -> View {
+fn look(gap: Duration, services: &HashSet<i32>) -> View {
     let (uid, me) = (unsafe { libc::getuid() }, std::process::id() as i32);
     let allowed = guard::allowed_apps();
     let may = |p: &mac::Proc| agents::app_name(&mac::path(p.id.pid)).is_some_and(|a| allowed.iter().any(|n| n == a));
@@ -324,7 +345,7 @@ fn look(gap: Duration, services: &HashSet<i32>, limit: usize) -> View {
         local: false,
         light: 1.0,
     }));
-    let (rows, hidden) = group(found, limit);
+    let (rows, count) = group(found, JOBS);
     let mut apps = agents::apps(&old_agents, &agents::find(&table), nanos);
     apps.iter_mut().for_each(|a| a.cpu = (a.cpu / cores.len().max(1) as f32).min(100.0));
     let vitals = mac::vitals();
@@ -338,12 +359,12 @@ fn look(gap: Duration, services: &HashSet<i32>, limit: usize) -> View {
         strict: crate::mode::strict(),
         apps,
         rows,
-        hidden,
+        count,
     }
 }
 
 pub fn status() {
-    let view = look(Duration::from_millis(400), &crate::agent_services(), 8);
+    let view = look(Duration::from_millis(400), &crate::agent_services());
     let p = Paint::auto();
     let end = if p.0 { "\x1b[0m" } else { "" };
     draw(&view, 0, usize::MAX).iter().for_each(|l| println!("{}{end}", p.line(l)));
@@ -421,7 +442,7 @@ fn demo(second: usize) -> View {
             light: 1.0,
         })
     };
-    let (rows, hidden) = group(jobs.into_iter().filter_map(row).collect(), 8);
+    let (rows, count) = group(jobs.into_iter().filter_map(row).collect(), JOBS);
     let cpu = (rows.iter().map(|r| r.cpu).sum::<f32>() as i32 + 6 + s as i32 % 4).min(100);
     View {
         vitals: policy::Vitals { level: 1, free_pct: 100 - used, swap_used: (used as u64) << 24, thermal, disk_mb: 99_999 },
@@ -447,7 +468,7 @@ fn demo(second: usize) -> View {
             ]
         },
         rows,
-        hidden,
+        count,
     }
 }
 
@@ -468,7 +489,7 @@ pub fn top(pretend: bool) -> io::Result<()> {
             thread::sleep(Duration::from_secs(1));
         }
         let (mut services, mut at, mut gap) = (crate::agent_services(), Instant::now(), 250);
-        while send.send(look(Duration::from_millis(gap), &services, 12)).is_ok() {
+        while send.send(look(Duration::from_millis(gap), &services)).is_ok() {
             gap = 950;
             if at.elapsed() > Duration::from_secs(20) {
                 (services, at) = (crate::agent_services(), Instant::now());
@@ -575,7 +596,7 @@ mod tests {
                 Row { local: true, ..row("a-really-long-script-name-that-never-ends.py", 99999, State::Slowed) },
                 row("make", 5, State::Waiting),
             ],
-            hidden: 2,
+            count: Count { running: 3, paused: 24, waiting: 1, more: 2 },
         }
     }
     fn plain(v: &View, space: usize) -> Vec<String> {
@@ -598,7 +619,9 @@ mod tests {
             "2 agents",
             "slowed",
             "waiting",
-            "+2 more, guard on, strict",
+            "background jobs     3 running, 24 paused, 1 waiting",
+            "+ 2 more",
+            "guard on, strict",
             "…",
         ];
         for part in parts {
@@ -608,13 +631,15 @@ mod tests {
     #[test]
     fn a_short_terminal_keeps_the_jobs() {
         let v = view();
-        let lines = plain(&v, 10);
-        assert!(lines.len() <= 10 && lines.iter().any(|l| l.contains("waiting")), "{}", lines.join("\n"));
+        let lines = plain(&v, 11);
+        assert!(lines.len() <= 11 && lines.iter().any(|l| l.contains("waiting")), "{}", lines.join("\n"));
         assert!(lines[0].contains("ahenobarbus") && lines[0].contains("overheating"));
     }
     #[test]
     fn names_graphs_and_values_line_up() {
-        for l in draw(&view(), 7, 99).iter().filter(|l| l.len() > VALUE && l[2].ch != 'a') {
+        // The title and the heading of the jobs are text all the way.
+        let heading = |l: &Cells| ["ah", "ba"].iter().any(|h| l[2..4].iter().map(|c| c.ch).eq(h.chars()));
+        for l in draw(&view(), 7, 99).iter().filter(|l| l.len() > VALUE && !heading(l)) {
             assert!(l[VALUE - 1].ch == ' ' && l[VALUE].ch != ' ' && l[GRAPH - 1].ch == ' ');
         }
     }
@@ -647,12 +672,14 @@ mod tests {
     #[test]
     fn same_jobs_are_joined_and_rows_keep_their_order() {
         use State::*;
-        let jobs = vec![row("b", 5, Paused), row("a", 9, Working), row("b", 4, Paused), row("b", 7, Working)];
-        let (rows, hidden) = group(jobs.clone(), 8);
+        let jobs =
+            vec![row("b", 5, Slowed), row("a", 9, Working), row("b", 4, Slowed), row("b", 7, Working), row("c", 3, Paused)];
+        let (rows, count) = group(jobs.clone(), 8);
         let seen: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.pid, r.count, r.state)).collect();
-        assert_eq!(seen, [("b", 7, 1, Working), ("a", 9, 1, Working), ("b", 4, 2, Paused)]);
-        assert_eq!((rows[2].mem >> 20, hidden), (2400, 0));
-        assert_eq!(group(jobs, 1).1, 2, "hidden jobs are counted");
+        assert_eq!(seen, [("b", 7, 1, Working), ("a", 9, 1, Working), ("b", 4, 2, Slowed)], "paused ones are only counted");
+        assert_eq!(count, Count { running: 4, paused: 1, waiting: 0, more: 0 });
+        assert_eq!(rows[2].mem >> 20, 2400);
+        assert_eq!(group(jobs, 1).1.more, 2, "hidden jobs are counted");
     }
     #[test]
     fn bars_glide_and_then_arrive() {

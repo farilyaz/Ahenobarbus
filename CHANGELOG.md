@@ -11,7 +11,7 @@
 - Faster: it looks four times a second when things get tense, and pauses half of the agent jobs at once when memory runs out
 - It notices when your Mac stalls, and acts on it
 - A strained Mac never takes a second heavy job because the first one looks light
-- A simpler dashboard: small text, one line for each thing, graphs that fade, and every app with its agents, such as 3 in the Claude app and 2 in the Codex app
+- A simpler dashboard: small text, one line for each thing, graphs that fade, the five biggest jobs, and every app with its agents, such as 3 in the Claude app and 2 in the Codex app
 - An alert when too many agents work at once, and their newest jobs are slowed
 - When memory runs out: agent jobs pause first, then your own builds, then apps you allowed with `aheno apps`
 - An alert that names the app to close when nothing else helps
