@@ -122,7 +122,7 @@ pub fn explain(strict: bool) -> &'static str {
     if strict {
         "Strict: heavy commands start one at a time, and only while the Mac is calm. Agent jobs stay on the\nefficient cores, and pause when CPU gets close to 90% or the Mac gets warm. Safest, and slowest."
     } else {
-        "Safe: agents work at full speed until the Mac struggles. Then the newest jobs give way."
+        "Safe: agents work at full speed while the Mac can take it. Before it gets hot or full, the newest\njobs give way, one by one."
     }
 }
 
@@ -131,13 +131,13 @@ pub fn run() -> io::Result<()> {
     let v = mac::vitals();
     println!("\n  Ahenobarbus keeps this Mac responsive while AI agents work.");
     println!("  Right now: {}, {}% of memory free.\n", policy::assess(v, 0, policy::PAUSE_BELOW).why, v.free_pct);
-    println!("  1  Safe       full speed, until the Mac struggles. Then the newest agent jobs give way");
+    println!("  1  Safe       eases the newest agent jobs before the Mac gets hot or full. Recommended");
     println!("  2  Strict     one heavy job at a time, on the cool cores, and only while the Mac is calm");
     println!("  3  Watch      only notify, never touch anything");
     println!("  4  Not now\n");
     println!("  1 to 3 also start at login. Nothing is ever killed, and `aheno uninstall` undoes it.\n");
-    match ask("  Which one? [1/2/3/4]")?.as_str() {
-        choice @ ("1" | "2") => {
+    match ask("  Press Enter for Safe, or type a number:")?.as_str() {
+        choice @ ("" | "1" | "2") => {
             mode::set(choice == "2")?;
             login::install(&["--enforce".into()])?;
             println!("  Protection is on. Change it any time with: aheno mode safe, or aheno mode strict\n");

@@ -29,21 +29,30 @@ main() {
     mv -f "$folder/.aheno-new" "$folder/aheno"
     echo "Installed $("$folder/aheno" --version) in $folder"
 
-    # After an update, let a guard that already runs use the new version.
-    launchctl kickstart -k "gui/$(id -u)/io.github.farilyaz.ahenobarbus" >/dev/null 2>&1 &&
-        echo "Protection is on and now uses this version."
-
     other=$(command -v aheno || true)
+    aheno=aheno
     if [ -z "$other" ]; then
+        aheno="$folder/aheno"
         echo
         echo "Your terminal does not look in that folder yet. Run this once, then open a new window:"
         echo "  echo 'export PATH=\"$folder:\$PATH\"' >> ~/.zprofile"
         echo
-        echo "Then choose what to turn on:  $folder/aheno setup"
-        return
+    elif [ "$other" != "$folder/aheno" ]; then
+        echo "Note: your terminal finds another copy first, in $other"
     fi
-    [ "$other" = "$folder/aheno" ] || echo "Note: your terminal finds another copy first, in $other"
-    echo "Next, choose what to turn on:  aheno setup"
+
+    # Protection is the point, so it is on from the start. After an update, what you chose stays.
+    if [ -f "$HOME/Library/LaunchAgents/io.github.farilyaz.ahenobarbus.plist" ]; then
+        launchctl kickstart -k "gui/$(id -u)/io.github.farilyaz.ahenobarbus" >/dev/null 2>&1 || true
+        echo "What you had turned on now uses this version."
+    elif [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
+        "$folder/aheno" install </dev/tty || echo "Turn protection on with: $aheno install"
+        echo "To only watch: $aheno install --watch. To turn it off: $aheno uninstall"
+    else
+        # Agents install without a terminal. What runs all the time is for a person to decide.
+        echo "A person can turn protection on with: $aheno install"
+    fi
+    echo "Let your agents take turns too: $aheno setup"
 }
 
 fail() {

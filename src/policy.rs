@@ -30,6 +30,10 @@ pub enum Cause {
     Memory,
     /// Only in strict mode: CPU is close to the most we allow.
     Cpu,
+    /// The fast cores were busy for so long that the Mac will get warm.
+    Load,
+    /// They have calmed down, but not enough to give anything back.
+    Steady,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +101,66 @@ pub fn closed(s: State, cpu: u32) -> Option<State> {
     (s.health != Health::Calm).then_some(s)
 }
 
+/// How busy the fast cores may be for long. Nearly all heat comes from them. Each Mac
+/// takes a different amount, with a fan or without, so this learns: heat lowers the
+/// limit, and hard work that stays cool raises it slowly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Budget {
+    /// Percent of the fast cores.
+    pub limit: f32,
+    /// How busy they were over the last 20 seconds or so. Short bursts are free.
+    recent: f32,
+    warm: u32,
+    cool: u32,
+}
+
+impl Budget {
+    pub const START: f32 = 75.0;
+    const LEAST: f32 = 20.0;
+    /// The gap between easing off and giving back, so it does not flip all the time.
+    const GAP: f32 = 25.0;
+
+    pub fn new(limit: f32) -> Self {
+        Self { limit: limit.clamp(Self::LEAST, 100.0), recent: 0.0, warm: 0, cool: 0 }
+    }
+    /// Below this there is room again.
+    fn low(&self) -> f32 {
+        (self.limit - Self::GAP).max(10.0)
+    }
+    /// Once per second. True if the limit has changed.
+    pub fn see(&mut self, fast: u32, thermal: u64) -> bool {
+        self.recent += (fast as f32 - self.recent) * 0.05;
+        let before = self.limit;
+        if thermal > 0 {
+            // At once, and then more for as long as it stays warm.
+            if self.warm % 30 == 0 {
+                self.limit -= if self.warm == 0 { 20.0 } else { 10.0 };
+            }
+            (self.warm, self.cool) = (self.warm + 1, 0);
+        } else {
+            self.warm = 0;
+            // Being cool while nothing happens proves nothing.
+            self.cool += (self.recent > self.low()) as u32;
+            if self.cool >= 600 {
+                (self.limit, self.cool) = (self.limit + 5.0, 0);
+            }
+        }
+        self.limit = self.limit.clamp(Self::LEAST, 100.0);
+        self.limit != before
+    }
+    /// What to do about it, while nothing worse is going on.
+    pub fn state(&self, easing: bool) -> Option<State> {
+        let s = |cause, why| Some(State { health: Health::Strained, cause, why });
+        if self.recent > self.limit {
+            s(Cause::Load, "the fast cores were busy for long")
+        } else if easing && self.recent > self.low() {
+            s(Cause::Steady, "staying cool")
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Job {
     pub id: Id,
@@ -145,12 +209,15 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     let keep = oldest.map(|j| j.id);
     // Efficient cores make far less heat, so on a hot Mac even the oldest stays there.
     let hot = danger && state.cause == Cause::Heat;
-    let too_long =
-        |j: &&Job| !hot && j.slowed_for.is_some_and(|d| d >= max_pause || Some(j.id) == keep) && j.paused_for.is_none();
+    // To stay cool the oldest takes its turn there too, after all others.
+    let load = state.cause == Cause::Load;
+    let first = |j: &Job| Some(j.id) == keep && !load && state.cause != Cause::Steady;
+    let too_long = |j: &&Job| !hot && j.slowed_for.is_some_and(|d| d >= max_pause || first(j)) && j.paused_for.is_none();
     if let Some(job) = jobs.iter().filter(too_long).min_by_key(|j| j.id.start) {
         return Action::Restore(job.id);
     }
-    if matches!(state.cause, Cause::Heat | Cause::Crowd) {
+    // While memory is only tight, slowing the newest gives older ones time to finish and free some.
+    if matches!(state.cause, Cause::Heat | Cause::Crowd | Cause::Load) || (state.cause == Cause::Memory && !danger) {
         let next = jobs
             .iter()
             .filter(|j| {
@@ -159,7 +226,7 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
                     && !j.grace
                     && j.slowed_for.is_none()
                     && j.paused_for.is_none()
-                    && (hot || Some(j.id) != keep)
+                    && (hot || load || Some(j.id) != keep)
             })
             .max_by_key(|j| j.id.start);
         if let Some(job) = next {
@@ -335,6 +402,39 @@ mod tests {
         }
     }
     #[test]
+    fn a_long_load_is_eased_one_by_one_and_given_back_one_by_one() {
+        let mut b = Budget::new(75.0);
+        (0..15).for_each(|_| assert!(!b.see(100, 0)));
+        assert_eq!(b.state(false), None, "a short burst is free");
+        (0..30).for_each(|_| assert!(!b.see(100, 0)));
+        let load = b.state(false).unwrap();
+        assert_eq!((load.health, load.cause), (Health::Strained, Cause::Load));
+        assert_eq!(decide(load, &[job(1, None), job(2, None)], MAX), Action::Slow(id(2)));
+        assert_eq!(decide(load, &[job(1, None), slowed(2)], MAX), Action::Slow(id(1)), "the oldest last");
+        assert_eq!(decide(load, &[slowed(1), slowed(2)], MAX), Action::Wait);
+        (0..10).for_each(|_| assert!(!b.see(10, 0)));
+        let steady = b.state(true).unwrap();
+        assert_eq!(steady.cause, Cause::Steady);
+        assert_eq!(decide(steady, &[slowed(1), job(2, None)], MAX), Action::Wait, "neither way");
+        (0..20).for_each(|_| assert!(!b.see(10, 0)));
+        assert_eq!(b.state(true), None);
+        assert_eq!(decide(calm(), &[slowed(1), slowed(2)], MAX), Action::Restore(id(1)));
+    }
+    #[test]
+    fn the_limit_learns_what_this_mac_can_take() {
+        let mut b = Budget::new(75.0);
+        assert!(b.see(100, 1) && b.limit == 55.0, "heat lowers it at once");
+        (0..60).for_each(|_| _ = b.see(100, 1));
+        assert_eq!(b.limit, 35.0, "and further while it lasts");
+        (0..9000).for_each(|_| _ = b.see(100, 2));
+        assert_eq!(b.limit, 20.0, "but some always stays");
+        (0..5000).for_each(|_| _ = b.see(0, 0));
+        assert!(b.limit <= 25.0, "doing nothing proves nothing");
+        let mut b = Budget::new(75.0);
+        (0..5000).for_each(|_| _ = b.see(100, 0));
+        assert_eq!(b.limit, 100.0, "a Mac that stays cool is soon left alone");
+    }
+    #[test]
     fn nothing_stays_slowed_too_long() {
         let tired = Job { slowed_for: Some(Duration::from_secs(91)), ..job(2, None) };
         assert_eq!(decide(v(1, 80, 1), &[job(1, None), tired], MAX), Action::Restore(id(2)));
@@ -353,9 +453,10 @@ mod tests {
         assert_eq!(decide(warm, &[job(1, None), slowed(2)], MAX), Action::Wait);
     }
     #[test]
-    fn tight_memory_neither_pauses_nor_resumes() {
+    fn tight_memory_slows_the_newest_but_neither_pauses_nor_resumes() {
         let jobs = [job(1, None), job(2, None), job(3, Some(5))];
-        assert_eq!(decide(v(2, 20, 0), &jobs, MAX), Action::Wait);
+        assert_eq!(decide(v(2, 20, 0), &jobs, MAX), Action::Slow(id(2)));
+        assert_eq!(decide(v(2, 20, 0), &[job(1, None), slowed(2), job(3, Some(5))], MAX), Action::Wait);
     }
     #[test]
     fn calm_resumes_first_then_restores_speed() {

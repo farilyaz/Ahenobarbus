@@ -371,7 +371,8 @@ fn wait_in_line(name: &str, slots: usize, max: Duration) -> io::Result<Turn> {
         let full = state.health == Health::Danger && state.cause == Cause::Memory;
         // With nothing to wait for, low memory only delays a command for a minute.
         let blocked =
-            busy >= limit(state.health, slots, cores) as f32 || (full && (busy > 0.0 || since.elapsed().as_secs() < 60));
+            // On a full CPU another job adds heat, but no speed.
+            busy >= limit(if spare { state.health } else { Health::Strained }, slots, cores) as f32 || (full && (busy > 0.0 || since.elapsed().as_secs() < 60));
         // Commands that waited too long still start one after another.
         let just_now = granted_within(APART).next().is_some();
         if !blocked || (since.elapsed() >= max && !just_now) || since.elapsed() >= max + GIVE_UP {

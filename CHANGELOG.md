@@ -5,6 +5,10 @@
 - One-command install, without Rust: a download of about 0.3 MB for your chip, checked before it is installed
 - The program is about a fifth smaller
 - It notices when the disk is almost too full for swap, which is when macOS starts to kill programs
+- Protection is on by default: the installer turns it on, and `--watch` is the choice to only watch
+- It keeps your Mac cool before it gets warm: long loads are eased one job at a time, and it learns how much your Mac can take
+- When memory is only getting tight, the newest busy job slows down first
+- On a full CPU, the next heavy command waits, as it would only add heat
 - Better cooling: when it gets warm all newer jobs move to the cooler cores at once, when it is hot the oldest does too, and if that is not enough it names the app to close
 - `q` or Escape closes the dashboard
 - Two modes: safe steps in when the Mac struggles, strict long before that. Switch with `aheno mode safe` or `aheno mode strict`

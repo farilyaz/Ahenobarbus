@@ -6,7 +6,7 @@ use crate::{
     keeper::Keeper,
     mac::{self, Id},
     mode,
-    policy::{self, Action, Cause, Health, Job, State},
+    policy::{self, Action, Budget, Cause, Health, Job, State},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -60,6 +60,8 @@ struct Slowed {
     name: String,
     since: Instant,
     members: HashSet<Id>,
+    /// Only to stay cool, which happens too often to report each time.
+    quiet: bool,
 }
 
 /// Prints an event and keeps it for `aheno log`.
@@ -79,8 +81,13 @@ pub fn log(text: &str) {
 }
 
 /// Slows a job, including anything it has started since we last looked.
-fn slow(root: Id, name: &str, table: &Table, t: &mut Touched, keeper: &mut Keeper) -> io::Result<()> {
-    let s = t.slowed.entry(root).or_insert_with(|| Slowed { name: name.into(), since: Instant::now(), members: HashSet::new() });
+fn slow(root: Id, name: &str, quiet: bool, table: &Table, t: &mut Touched, keeper: &mut Keeper) -> io::Result<()> {
+    let s = t.slowed.entry(root).or_insert_with(|| Slowed {
+        name: name.into(),
+        since: Instant::now(),
+        members: HashSet::new(),
+        quiet,
+    });
     for p in jobs::tree(root.pid, &jobs::children(table)).iter().filter_map(|p| table.get(p)) {
         if !s.members.contains(&p.id) {
             keeper.slow(p.id)?;
@@ -137,6 +144,12 @@ fn resume(held: &Held, keeper: &mut Keeper) -> io::Result<()> {
         mac::signal(*id, libc::SIGCONT);
     }
     held.members.iter().try_for_each(|id| keeper.free(*id))
+}
+
+/// What this Mac has shown it can take, kept between restarts.
+fn budget() -> Budget {
+    let text = std::fs::read_to_string(crate::home().join("budget")).unwrap_or_default();
+    Budget::new(text.trim().parse().ok().filter(|n: &f32| n.is_finite()).unwrap_or(Budget::START))
 }
 
 /// Apps you allowed us to pause, one name per line.
@@ -206,6 +219,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut alerts = Alerts::new(o.notify);
     let mut ticks = mac::cpu_ticks();
     let (mut slow_ticks, mut slow_at) = (ticks, Instant::now());
+    let (mut cores, mut budget, mut eased) = (mac::core_ticks(), budget(), None::<Instant>);
     let testing = std::env::var_os("AHENO_TEST_VITALS").is_some();
     let mut late = Duration::ZERO;
     let mut strict = false;
@@ -272,8 +286,12 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             let checks = if now.cause == Cause::Cpu { 3 } else { SETTLE };
             settled_at = settled_at.max(Instant::now() + tick * checks);
         }
+        // Before it gets warm, or while it is only that.
+        let prevent = now.health == Health::Calm || (now.health == Health::Strained && now.cause == Cause::Heat);
         let state = if now.health == Health::Calm && crowded && over_cap {
             State { health: Health::Strained, cause: Cause::Crowd, why: "too many agents at once" }
+        } else if let Some(load) = budget.state(!t.slowed.is_empty()).filter(|_| !strict && prevent) {
+            load
         } else if now.health == Health::Calm && Instant::now() < settled_at {
             State { health: Health::Strained, cause: Cause::Nothing, why: "settling down" }
         } else {
@@ -345,6 +363,13 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             let total_cpu = mac::cpu_percent(slow_ticks, ticks);
             (slow_ticks, slow_at) = (ticks, Instant::now());
             over_cap = total_cpu > o.cpu_cap;
+            let new = mac::core_ticks();
+            let fast = mac::fast_percent(&cores, &new);
+            cores = new;
+            if budget.see(fast, vitals.thermal) {
+                std::fs::write(crate::home().join("budget"), format!("{}", budget.limit))?;
+                say(&format!("the fast cores may now be {:.0}% busy for long", budget.limit));
+            }
             if alerts.cpu_over(total_cpu, o.cpu_cap) {
                 let who = busiest.map_or("No agent job stands out.".into(), |(_, name)| format!("Busiest agent job: {name}."));
                 say(&format!("CPU at {total_cpu}%, over your {}% cap. {who}", o.cpu_cap));
@@ -364,7 +389,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         }
         for id in t.slowed.keys().copied().collect::<Vec<_>>() {
             if alive(&id) {
-                slow(id, "", &table, t, keeper)?;
+                slow(id, "", false, &table, t, keeper)?;
             } else {
                 unslow(id, &t.slowed.remove(&id).expect("listed"), keeper)?;
             }
@@ -427,13 +452,32 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 }
                 Action::Slow(id) => {
                     let name = label(id).1;
-                    slow(id, &name, &table, t, keeper)?;
-                    say(&format!("slowed {name}: {}", state.why));
+                    let quiet = state.cause == Cause::Load;
+                    slow(id, &name, quiet, &table, t, keeper)?;
+                    if !quiet {
+                        say(&format!("slowed {name}: {}", state.why));
+                    } else {
+                        println!("eased {name}");
+                        if eased.is_none_or(|at| at.elapsed() > tick * 600) {
+                            say(&format!("easing off before it gets warm, starting with {name}"));
+                        }
+                        eased = Some(Instant::now());
+                        // The effect shows slowly, so give each step more time.
+                        quiet_until = Instant::now() + tick * 5;
+                    }
                 }
                 Action::Restore(id) => {
                     let s = t.slowed.remove(&id).expect("came from this list");
-                    say(&format!("full speed again: {}", s.name));
-                    recent.insert(id, Instant::now());
+                    let text = format!("full speed again: {}", s.name);
+                    if s.quiet {
+                        println!("{text}")
+                    } else {
+                        say(&text)
+                    }
+                    // It had its rest. Only one that came back early is left alone for a while.
+                    if state.health != Health::Calm {
+                        recent.insert(id, Instant::now());
+                    }
                     unslow(id, &s, keeper)?;
                     steps = 0;
                 }

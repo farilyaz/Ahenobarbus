@@ -138,7 +138,9 @@ fn pauses_the_newest_job_then_resumes_it() {
 #[test]
 fn respects_jobs_another_tool_paused() {
     let mut lab = Lab::new("other", 9);
-    sh(&format!("kill -STOP {}", lab.pid(1)));
+    let job = lab.pid(1);
+    assert!(job > 0, "0 would stop this test and everything around it");
+    sh(&format!("kill -STOP {job}"));
     lab.guard(true);
     lab.set(DANGER);
     sleep(Duration::from_millis(900));
@@ -177,6 +179,23 @@ fn heat_slows_jobs_and_a_killed_guard_restores_them() {
         }
         wait_for("full speed", || !lab.slowed(1) && !lab.slowed(2) && !lab.paused(2));
     }
+}
+
+#[test]
+fn a_long_load_is_eased_before_it_gets_warm() {
+    let mut lab = Lab::new("ease", 19);
+    lab.guard(true);
+    lab.set("1 80 0 0 50 99999 100");
+    wait_for("the newest to ease", || lab.slowed(2));
+    wait_for("the oldest to ease too", || lab.slowed(1));
+    assert!(!lab.paused(1) && !lab.paused(2));
+    lab.set("1 80 0 0 20 99999 0");
+    wait_for("full speed", || !lab.slowed(1) && !lab.slowed(2));
+    let log = fs::read_to_string(lab.dir.join("history.log")).unwrap();
+    assert_eq!(log.matches("easing off").count(), 1, "said once, not for every step:\n{log}");
+    // Heat teaches it to allow less.
+    lab.set(WARM);
+    wait_for("a lower limit", || fs::read_to_string(lab.dir.join("budget")).is_ok_and(|b| b.trim() != "75"));
 }
 
 #[test]
@@ -263,6 +282,7 @@ fn an_agent_hears_about_a_pause_and_can_ask_why() {
     // The only job is never paused, so stop it by hand while the guard runs.
     let child = sh(&format!("pgrep -P {me}")).trim().to_string();
     wait_for("the guard to start", || lab.dir.join("settings").exists());
+    assert!(!child.is_empty());
     sh(&format!("kill -STOP {child}"));
     let read = || fs::read_to_string(&said).unwrap();
     wait_for("the explanation", || read().contains("aheno: paused to protect this Mac"));

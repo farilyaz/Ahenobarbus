@@ -8,15 +8,25 @@ On a small Mac, macOS can report a memory "warning" while everything feels fine,
 
 | Sign | What it does |
 | --- | --- |
+| The fast cores were busy for long (about 20 seconds or more) | Moves busy agent jobs to the efficient cores, newest first, one every 5 seconds or so. Gives them back one by one after a rest |
 | macOS reports extra heat | Moves every busy agent job except the oldest to the slower, cooler cores |
 | macOS reports that it is hot | Moves the oldest there too, then pauses the newest, one at a time |
 | Still hot, with nothing left to hold back | Names the app that uses the most CPU, and suggests Low Power Mode |
+| Less than 25% of memory is free | Slows the newest busy job, so that older ones can finish and free theirs |
 | 15% or less of memory is free | Pauses the newest job |
 | Swap grows by 768 MB in about 10 seconds | Pauses the newest job |
 | macOS reports critical memory pressure | Pauses the newest job |
 | More agents work at once than `--max-agents`, and CPU is over your cap | Alerts you, and slows the newest busy jobs |
 
 When things get tense it looks four times a second. If memory is running out it pauses half of the agent jobs at once, because a swarm can fill it within seconds. It also acts when it notices that your Mac is stalling. Otherwise it waits about 3 seconds between steps to see the effect. It undoes a step once things have been calm for 10 seconds.
+
+### Staying cool
+
+macOS only says that a Mac is warm once it already is. So Ahenobarbus watches the fast cores, which make nearly all of the heat. Short bursts are free. If they stay busy, it eases jobs until they are not.
+
+How much a Mac can take depends on the Mac, so it learns. It starts at 75% of the fast cores. Every time macOS reports heat it allows 20 points less, and 10 less for each half minute that lasts, down to 20%. Every 10 minutes of hard work without heat it allows 5 more, up to 100%, which means no limit. The number is in `~/.aheno/budget`; delete the file to start again.
+
+It cannot promise that your Mac never gets warm: your own apps, charging and a hot room count too, and it leaves your apps alone.
 
 ### Cooling
 

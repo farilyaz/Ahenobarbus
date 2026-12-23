@@ -36,11 +36,11 @@ const HELP: &str = "
     aheno leftovers          forgotten processes, and services your agents installed
 
   PROTECT
-    aheno setup              choose what to turn on, step by step
     aheno install            turn protection on, now and after every login
+    aheno setup              the same step by step, and connect your agents
     aheno uninstall          turn it off, and undo the setup
     aheno guard              run the guard in this window, only watching
-    aheno mode [safe|strict] safe steps in when the Mac struggles, strict long before
+    aheno mode [safe|strict] safe eases jobs before the Mac struggles, strict long before
     aheno apps               which apps may be paused as a last resort
 
   FOR AGENTS AND SCRIPTS

@@ -85,7 +85,7 @@ fn disk_mb() -> u64 {
     }
 }
 
-/// `AHENO_TEST_VITALS` points to a file holding "level free_pct swap_mb thermal", and maybe the CPU and the free disk in MB.
+/// `AHENO_TEST_VITALS` points to a file holding "level free_pct swap_mb thermal", and maybe the CPU, the free disk in MB and how busy the fast cores are.
 /// The tests use it to rehearse an emergency without causing one.
 pub fn vitals() -> Vitals {
     if let Ok(path) = std::env::var("AHENO_TEST_VITALS") {
@@ -134,6 +134,21 @@ pub fn core_ticks() -> Vec<[u32; 4]> {
 /// often, which would look like 0%.
 pub fn cpu_ticks() -> [u32; 4] {
     core_ticks().iter().fold([0; 4], |sum, core| std::array::from_fn(|i| u32::wrapping_add(sum[i], core[i])))
+}
+
+/// Percent of the fast cores, between two readings. Intel Macs have only fast ones.
+pub fn fast_percent(before: &[[u32; 4]], after: &[[u32; 4]]) -> u32 {
+    if let Some(p) = std::env::var_os("AHENO_TEST_VITALS") {
+        let text = std::fs::read_to_string(p).unwrap_or_default();
+        return text.split_whitespace().nth(6).and_then(|n| n.parse().ok()).unwrap_or(0);
+    }
+    static FAST: OnceLock<usize> = OnceLock::new();
+    let fast = *FAST.get_or_init(|| sysctl::<i32>("hw.perflevel0.logicalcpu").unwrap_or(i32::MAX) as usize);
+    // macOS lists the efficient cores first.
+    let skip = after.len().saturating_sub(fast);
+    let sum =
+        |all: &[[u32; 4]]| all.iter().skip(skip).fold([0u32; 4], |s, core| std::array::from_fn(|i| s[i].wrapping_add(core[i])));
+    share(sum(before), sum(after))
 }
 
 /// Percent of all cores together, between two readings.

@@ -20,7 +20,7 @@ Does your Mac freeze, overheat or run out of memory when you run several Claude 
 Ahenobarbus shares the machine between them, one step at a time:
 
 1. **Wait.** A heavy command starts only when there is room. The others stand in line.
-2. **Cool.** If your Mac gets warm, the newer jobs move to its cooler, slower cores. If it gets hot, all agent jobs do.
+2. **Ease.** When the fast cores are busy for long, jobs move to the cooler, slower cores one at a time, before your Mac gets hot. They come back one at a time too.
 3. **Pause.** If memory runs out, the newest agent jobs pause first. Your own builds, and apps you allow, come last.
 4. **Tell you.** You get an alert when too many agents work at once, or when only you can help, with the app to close.
 
@@ -30,9 +30,9 @@ When things are calm, everything carries on where it stopped. The oldest agent j
 
 | | Safe (default) | Strict |
 | --- | --- | --- |
-| **Steps in** | when your Mac starts to struggle | long before that |
+| **Steps in** | when a load lasts too long for your Mac. It learns how much that is | long before that |
 | **New heavy commands** | wait for room, then start | one at a time, only while the Mac is calm. Otherwise refused, with a reason |
-| **Agent jobs** | full speed until there is trouble | always on the efficient cores |
+| **Agent jobs** | full speed in bursts, eased one by one when it lasts | always on the efficient cores |
 | **CPU** | alerts you above 75% | pauses agent jobs from 85%, to bring it back under 90% |
 | **Heat** | moves jobs to the cooler cores, then pauses all but one | pauses all of them as soon as it gets warm |
 
@@ -61,6 +61,15 @@ Not every job finished: the test ends each one after 75 seconds.
 
 Two agents with 8 busy workers each kept the CPU above 90% for 97% of the time. In strict mode it was 10 to 15%: mostly the first second, before the jobs are noticed, and short spikes from other programs.
 
+Heat, with two agents running 4 busy workers each for 80 seconds on the same fanless Mac, which was already warm from other work:
+
+| | Heat | Power of the workers | Work done |
+| --- | --- | --- | --- |
+| without | warm, then **hot** | 12.7 W, until macOS throttled it to 2.2 W | 1,212,026 |
+| safe mode | hot, then **warm** | 0.5 W | 234,098 |
+
+Cooling costs speed: a fifth of the work got done in that time. One run each, `scripts/ease.py` repeats it.
+
 Four real Claude Code agents, each asked to build and test its own copy of this project at the same moment, on an 8 GB MacBook Air with default settings. Two rounds each:
 
 | Four real agents | Compilers at once | Peak build memory | All done in |
@@ -86,7 +95,7 @@ cargo install --git https://github.com/farilyaz/Ahenobarbus
 aheno setup
 ```
 
-Setup asks whether to protect your Mac or only watch it, and connects Claude Code and Codex. `aheno uninstall` undoes it. There is no account, no admin password and no network access.
+Press Enter in setup to turn protection on. It can also only watch, and it connects Claude Code and Codex. `aheno uninstall` undoes it. There is no account, no admin password and no network access.
 
 <sub>Needs [Rust](https://rustup.rs). The [ready-made download](https://github.com/farilyaz/Ahenobarbus/releases) is still 0.1.0, which has no `setup` or `check`.</sub>
 

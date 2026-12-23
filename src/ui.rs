@@ -258,7 +258,10 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
         parts[3].push(Line::default().say(2, &format!("+ {} more", c.more), DIM));
     }
 
-    let foot = format!("guard {}{}", v.guard, if v.strict { ", strict" } else { "" });
+    let foot = match v.guard {
+        "off" => "guard off, turn it on: aheno install".into(),
+        on => format!("guard {on}{}", if v.strict { ", strict" } else { "" }),
+    };
     parts.push(vec![Line::default().say(2, &foot, ink(Hue::White, 0.3))]);
 
     // A short terminal gets no empty lines, so that the jobs still fit.
