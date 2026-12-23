@@ -10,7 +10,7 @@ main() {
         1) chip=arm64 ;;
         *) chip=x86_64 ;;
     esac
-    from="${AHENO_FROM:-https://github.com/farilyaz/Ahenobarbus/releases/latest/download}"
+    from="${AHENO_FROM:-https://github.com/farilyaz/ahenobarbus/releases/latest/download}"
     file="aheno-$chip.tar.gz"
     temp=$(mktemp -d)
     trap 'rm -rf "$temp"' EXIT

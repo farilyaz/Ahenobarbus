@@ -83,7 +83,7 @@ fn show(title: &str, text: &str) {
 }
 
 pub fn test() {
-    show("Ahenobarbus", "Notifications work. You will only hear from me when it matters.");
+    show("ahenobarbus", "Notifications work. You will only hear from me when it matters.");
     thread::sleep(Duration::from_secs(1));
 }
 

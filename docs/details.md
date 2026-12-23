@@ -1,10 +1,10 @@
-# How Ahenobarbus works
+# How ahenobarbus works
 
 The short version is in the [README](../README.md). Every setting is in `aheno help options`.
 
 ## When it steps in
 
-On a small Mac, macOS can report a memory "warning" while everything feels fine, so that warning alone is ignored. Ahenobarbus waits for a real sign:
+On a small Mac, macOS can report a memory "warning" while everything feels fine, so that warning alone is ignored. ahenobarbus waits for a real sign:
 
 | Sign | What it does |
 | --- | --- |
@@ -22,7 +22,7 @@ When things get tense it looks four times a second. If memory is running out it 
 
 ### Staying cool
 
-macOS only says that a Mac is warm once it already is. So Ahenobarbus watches the fast cores, which make nearly all of the heat. Short bursts are free. If they stay busy, it eases jobs until they are not.
+macOS only says that a Mac is warm once it already is. So ahenobarbus watches the fast cores, which make nearly all of the heat. Short bursts are free. If they stay busy, it eases jobs until they are not.
 
 How much a Mac can take depends on the Mac, so it learns. It starts at 75% of the fast cores. Every time macOS reports heat it allows 20 points less, and 10 less for each half minute that lasts, down to 20%. Every 10 minutes of hard work without heat it allows 5 more, up to 100%, which means no limit. The number is in `~/.aheno/budget`; delete the file to start again.
 
@@ -70,7 +70,7 @@ It never touches:
 
 Nothing is ever killed. A paused job continues exactly where it stopped. No job is held back for more than 90 seconds at once, unless you change that.
 
-**If Ahenobarbus crashes, your jobs resume.** A small helper process watches the guard. If the guard dies, even from `kill -9`, the helper undoes everything. The tests check this.
+**If ahenobarbus crashes, your jobs resume.** A small helper process watches the guard. If the guard dies, even from `kill -9`, the helper undoes everything. The tests check this.
 
 ## Reading the dashboard
 
@@ -79,7 +79,7 @@ Every line is a name, a graph and a value.
 - **cpu:** the last 52 readings, one per second. Old ones fade, and whatever is over your cap is red.
 - **memory:** how full it is. It turns amber, then red, as it runs out.
 - **heat:** the fuse burns towards the bomb as macOS reports more heat.
-- **Apps:** one square per agent. Working ones pulse. Codex runs several agents in one program, so Ahenobarbus counts its open conversation files. It never reads them.
+- **Apps:** one square per agent. Working ones pulse. Codex runs several agents in one program, so ahenobarbus counts its open conversation files. It never reads them.
 - **Jobs:** every job is a train. More CPU makes it longer, slowed ones crawl, waiting ones stand still. The number is its share of the whole Mac. Only the five biggest are listed, and paused ones are only counted.
 
 ## Agents

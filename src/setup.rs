@@ -16,7 +16,7 @@ const NOTE: &str = "## Heavy commands on this Mac
 - If a command prints `aheno: paused`, it is safe and continues by itself. Do not kill or restart it.";
 
 pub const AGENTS: &str = "
-  Ahenobarbus helps this Mac stay responsive when many agents work at once.
+  ahenobarbus helps this Mac stay responsive when many agents work at once.
 
   aheno check [--json]   ask before heavy work: go, careful or wait
                          exit code 0 to go ahead, 75 to wait
@@ -129,7 +129,7 @@ pub fn explain(strict: bool) -> &'static str {
 pub fn run() -> io::Result<()> {
     need_person("setup")?;
     let v = mac::vitals();
-    println!("\n  Ahenobarbus keeps this Mac responsive while AI agents work.");
+    println!("\n  ahenobarbus keeps this Mac responsive while AI agents work.");
     println!("  Right now: {}, {}% of memory free.\n", policy::assess(v, 0, policy::PAUSE_BELOW).why, v.free_pct);
     println!("  1  Safe       eases the newest agent jobs before the Mac gets hot or full. Recommended");
     println!("  2  Strict     one heavy job at a time, on the cool cores, and only while the Mac is calm");

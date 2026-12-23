@@ -17,12 +17,12 @@ for pair in arm64:aarch64 x86_64:x86_64; do
     (cd dist && shasum -a 256 "aheno-$chip.tar.gz" >"aheno-$chip.tar.gz.sha256" && rm -r "$chip")
 done
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-from="https://github.com/farilyaz/Ahenobarbus/releases/download/v$version"
+from="https://github.com/farilyaz/ahenobarbus/releases/download/v$version"
 sum() { cut -d' ' -f1 "dist/aheno-$1.tar.gz.sha256"; }
 cat >dist/aheno.rb <<RUBY
 class Aheno < Formula
   desc "Load balancer for AI agents that keeps your Mac responsive"
-  homepage "https://github.com/farilyaz/Ahenobarbus"
+  homepage "https://github.com/farilyaz/ahenobarbus"
   version "$version"
   license "MIT"
 

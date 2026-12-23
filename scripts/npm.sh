@@ -14,16 +14,16 @@ mkdir -p target/npm/bin
 lipo -create -output target/npm/bin/aheno target/aarch64-apple-darwin/release/aheno target/x86_64-apple-darwin/release/aheno
 codesign --force --sign - target/npm/bin/aheno
 cp LICENSE target/npm/
-sed 's#(assets/#(https://raw.githubusercontent.com/farilyaz/Ahenobarbus/main/assets/#; s#(LICENSE)#(https://github.com/farilyaz/Ahenobarbus/blob/main/LICENSE)#g' README.md > target/npm/README.md
+sed 's#(assets/#(https://raw.githubusercontent.com/farilyaz/ahenobarbus/main/assets/#; s#src="assets/#src="https://raw.githubusercontent.com/farilyaz/ahenobarbus/main/assets/#; s#(docs/#(https://github.com/farilyaz/ahenobarbus/blob/main/docs/#g; s#(LICENSE)#(https://github.com/farilyaz/ahenobarbus/blob/main/LICENSE)#g' README.md > target/npm/README.md
 cat > target/npm/package.json <<JSON
 {
   "name": "ahenobarbus",
   "version": "$version",
   "description": "Run many AI agents without freezing your Mac",
   "keywords": ["macos", "ai-agents", "claude-code", "codex", "cpu", "memory", "cli"],
-  "homepage": "https://github.com/farilyaz/Ahenobarbus",
-  "repository": { "type": "git", "url": "git+https://github.com/farilyaz/Ahenobarbus.git" },
-  "bugs": "https://github.com/farilyaz/Ahenobarbus/issues",
+  "homepage": "https://github.com/farilyaz/ahenobarbus",
+  "repository": { "type": "git", "url": "git+https://github.com/farilyaz/ahenobarbus.git" },
+  "bugs": "https://github.com/farilyaz/ahenobarbus/issues",
   "license": "MIT",
   "author": "farilyaz",
   "os": ["darwin"],

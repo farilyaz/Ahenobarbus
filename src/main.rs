@@ -1,5 +1,5 @@
 #[cfg(not(target_os = "macos"))]
-compile_error!("Ahenobarbus only supports macOS for now.");
+compile_error!("ahenobarbus only supports macOS for now.");
 
 mod agents;
 mod alert;
@@ -26,7 +26,7 @@ use std::{
 };
 
 const HELP: &str = "
-  Ahenobarbus keeps your Mac responsive while many AI agents run.
+  ahenobarbus keeps your Mac responsive while many AI agents run.
 
   LOOK
     aheno                    how your Mac is doing right now
@@ -277,13 +277,13 @@ fn main() {
                 flags.push("--enforce".into());
             }
             match login::install(&flags) {
-                Ok(()) if enforce => println!("Ahenobarbus is on, and will start at login."),
-                Ok(()) => println!("Ahenobarbus is watching, and will start at login. It will notify you, but not act."),
+                Ok(()) if enforce => println!("ahenobarbus is on, and will start at login."),
+                Ok(()) => println!("ahenobarbus is watching, and will start at login. It will notify you, but not act."),
                 Err(e) => fail(&e.to_string()),
             }
         }
         Some("uninstall") => match setup::forget().and_then(|notes| login::uninstall().map(|on| on || notes > 0)) {
-            Ok(true) => println!("Ahenobarbus is off, and will no longer start at login."),
+            Ok(true) => println!("ahenobarbus is off, and will no longer start at login."),
             Ok(false) => println!("It was not installed."),
             Err(e) => fail(&e.to_string()),
         },

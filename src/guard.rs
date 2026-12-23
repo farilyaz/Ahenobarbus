@@ -276,7 +276,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 _ => (Kind::Memory, "Your Mac is running out of memory"),
             };
             let text = if o.enforce {
-                "Ahenobarbus is holding back the newest agent jobs."
+                "ahenobarbus is holding back the newest agent jobs."
             } else {
                 "Run `aheno top` to see what is using it."
             };
