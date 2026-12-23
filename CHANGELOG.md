@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-Tested on one M2 MacBook Air with 8 GB. The Intel version is built, but nobody has run it on an Intel Mac yet.
+Tested by hand on one M2 MacBook Air with 8 GB. All automatic tests also pass on an Intel Mac.
 
 - One-command install, without Rust: a download of about 0.3 MB for your chip, checked before it is installed
 - The program is about a fifth smaller

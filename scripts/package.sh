@@ -23,7 +23,6 @@ cat >dist/aheno.rb <<RUBY
 class Aheno < Formula
   desc "Load balancer for AI agents that keeps your Mac responsive"
   homepage "https://github.com/farilyaz/ahenobarbus"
-  version "$version"
   license "MIT"
 
   depends_on :macos

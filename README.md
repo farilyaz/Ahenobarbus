@@ -26,13 +26,16 @@ Nothing is ever killed.
 ## Install
 
 ```sh
-cargo install --git https://github.com/farilyaz/ahenobarbus
-aheno setup
+curl -fsSL https://github.com/farilyaz/ahenobarbus/releases/latest/download/install.sh | sh
 ```
 
-Press Enter to turn protection on. Setup can also connect Claude Code and Codex, so that they take turns by themselves. No account, no admin password, no network access. `aheno uninstall` undoes everything.
+That is one 0.3 MB download, and protection is on. Or use Homebrew, then run `aheno install` to turn it on:
 
-<sub>Needs macOS and [Rust](https://rustup.rs). The [ready-made download](https://github.com/farilyaz/ahenobarbus/releases) is still 0.1.0, which has no `setup`.</sub>
+```sh
+brew install farilyaz/tap/aheno
+```
+
+`aheno setup` connects Claude Code and Codex, so that they take turns by themselves. No account and no admin password, and it never goes online. `aheno uninstall` undoes everything.
 
 ## Use
 

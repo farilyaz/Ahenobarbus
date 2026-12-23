@@ -66,4 +66,4 @@ Real Claude Code sessions, and real Codex programs, that ran `make` together too
 
 - We never crashed a Mac without protection to compare, so we cannot say that it prevents every crash.
 - The heat test started on a warm Mac. Staying cool from the start is only tested with made-up readings.
-- Some numbers are from slightly older versions. No Mac with a fan, more memory or an Intel chip was tested.
+- Some numbers are from slightly older versions. The automatic tests also pass on an Intel Mac, but none of these measurements was made on one, or on a Mac with a fan or more memory.
