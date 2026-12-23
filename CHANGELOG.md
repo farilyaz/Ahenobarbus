@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 - `aheno` opens the live dashboard. `aheno status` prints it once, and so does `aheno` in scripts
 - The dashboard uses the background of your terminal, light or dark, instead of its own grey box
