@@ -179,6 +179,7 @@ struct View {
     cap: u32,
     ram: u64,
     guard: &'static str,
+    strict: bool,
     apps: Vec<App>,
     rows: Vec<Row>,
     /// Smaller jobs that are not listed.
@@ -304,7 +305,7 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
     if v.rows.is_empty() {
         out.push(Line::default().say(2, "no heavy jobs", DIM));
     }
-    let mut foot = format!("guard {}", v.guard);
+    let mut foot = format!("guard {}{}", v.guard, if v.strict { ", strict" } else { "" });
     if v.hidden > 0 {
         foot = format!("and {} smaller  ·  {foot}", v.hidden);
     }
@@ -402,6 +403,7 @@ fn look(gap: Duration, services: &HashSet<i32>, limit: usize) -> View {
         cap: settings().0,
         ram: mac::ram(),
         guard: guard_mode(),
+        strict: crate::mode::strict(),
         apps,
         rows,
         hidden,
@@ -464,6 +466,7 @@ fn demo(second: usize) -> View {
         cap: CPU_CAP,
         ram: 8 << 30,
         guard: "on (demo data)",
+        strict: false,
         apps: {
             let live = |names: &[&str]| rows.iter().filter(|r| names.contains(&r.name.as_str())).collect::<Vec<_>>();
             let app = |name: &str, agents, jobs: Vec<&Row>| App {
@@ -606,6 +609,7 @@ mod tests {
             cap: 75,
             ram: 8 << 30,
             guard: "on",
+            strict: true,
             apps: vec![app("Claude app", 3, 1), app("Codex app", 2, 2)],
             rows: vec![
                 Row { local: true, ..row("a-really-long-script-name-that-never-ends.py", 99999, State::Slowed) },
@@ -639,7 +643,7 @@ mod tests {
             "slowed  yours",
             "waiting",
             "and 2 smaller",
-            "guard on",
+            "guard on, strict",
             "…",
         ];
         for part in parts {

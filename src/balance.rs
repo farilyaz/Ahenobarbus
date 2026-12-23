@@ -1,7 +1,7 @@
 //! `aheno hook`: agents run this before every shell command. A heavy command
 //! waits here until there is room, and then starts unchanged.
 use crate::{
-    agents, guard, jobs, mac,
+    agents, guard, jobs, mac, mode,
     policy::{self, Cause, Health},
     queue,
 };
@@ -301,12 +301,26 @@ pub fn waiting() -> Vec<(mac::Id, String)> {
         .collect()
 }
 
-/// Waits until the command may start. Returns why it had to wait.
-fn wait(name: &str, slots: usize, max: Duration) -> io::Result<Option<String>> {
+enum Turn {
+    /// May start, and why it had to wait.
+    Go(Option<String>),
+    /// Only in strict mode: there was no room for a long time.
+    No(String),
+}
+
+/// Waits until the command may start.
+fn wait(name: &str, slots: usize, max: Duration) -> io::Result<Turn> {
+    let turn = wait_in_line(name, slots, max);
+    let _ = fs::remove_file(note(std::process::id()));
+    turn
+}
+
+fn wait_in_line(name: &str, slots: usize, max: Duration) -> io::Result<Turn> {
+    let strict = mode::strict();
     let since = Instant::now();
     let first = scene();
     if first.inside {
-        return Ok(None);
+        return Ok(Turn::Go(None));
     }
     let cores = thread::available_parallelism().map_or(4, |n| n.get());
     let mut why = None;
@@ -322,6 +336,7 @@ fn wait(name: &str, slots: usize, max: Duration) -> io::Result<Option<String>> {
     let _line = loop {
         match queue::try_lock("line")? {
             Some(f) => break Some(f),
+            None if strict && since.elapsed() >= max => return Ok(Turn::No("other heavy commands were ahead".into())),
             None if since.elapsed() >= max + GIVE_UP => break None,
             None => hold("other heavy commands were ahead".into())?,
         }
@@ -339,7 +354,17 @@ fn wait(name: &str, slots: usize, max: Duration) -> io::Result<Option<String>> {
         for r in s.running.iter().filter(|r| !r.stopped) {
             let m = meters.entry(r.shell).or_insert_with(|| Meter::new(r.cpu_ns));
             m.read(r.cpu_ns);
-            busy += m.weight(spare);
+            // Strict means one at a time, however light it looks.
+            busy += if strict { m.weight(false) } else { m.weight(spare) };
+        }
+        if strict {
+            let why = if busy > 0.0 { Some("another heavy job was running") } else { mode::no_room().map(|s| s.why) };
+            let Some(why) = why else { break };
+            if since.elapsed() >= max {
+                return Ok(Turn::No(why.into()));
+            }
+            hold(why.into())?;
+            continue;
         }
         let state = policy::assess(mac::vitals(), 0, policy::PAUSE_BELOW);
         let full = state.health == Health::Danger && state.cause == Cause::Memory;
@@ -359,28 +384,29 @@ fn wait(name: &str, slots: usize, max: Duration) -> io::Result<Option<String>> {
         let text: String = recent.iter().map(|(t, a)| format!("{t} {a}\n")).collect();
         fs::write(crate::home().join("granted"), text)?;
     }
-    if why.is_some() {
-        let _ = fs::remove_file(note(std::process::id()));
-    }
-    Ok(why)
+    Ok(Turn::Go(why))
+}
+
+fn deny(why: &str) {
+    let out = serde_json::json!({ "hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why } });
+    println!("{out}");
 }
 
 /// One more agent on a Mac that is out of memory makes everything worse, so
 /// after a short wait the answer is no, with a reason the agent can act on.
 fn new_agent() {
-    let full = || {
-        let s = policy::assess(mac::vitals(), 0, policy::PAUSE_BELOW);
-        s.health == Health::Danger && s.cause == Cause::Memory
-    };
     let patience = Duration::from_secs(if env::var_os("AHENO_TEST_VITALS").is_some() { 1 } else { 20 });
     let since = Instant::now();
-    while full() {
+    while let Some(state) = mode::no_room() {
         if since.elapsed() >= patience {
-            guard::log("refused one more agent: memory is almost out");
-            let why = "This Mac is almost out of memory, so aheno did not start another agent. Continue with the agents you have, or do this step yourself, and try again in a few minutes.";
-            let out = serde_json::json!({ "hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why } });
-            return println!("{out}");
+            guard::log(&format!("refused one more agent: {}", state.why));
+            let full = if state.cause == Cause::Memory && state.health == Health::Danger {
+                "This Mac is almost out of memory".into()
+            } else {
+                format!("This Mac is in strict mode and has no room now ({})", state.why)
+            };
+            return deny(&format!("{full}, so aheno did not start another agent. Continue with the agents you have, or do this step yourself, and try again in a few minutes."));
         }
         thread::sleep(Duration::from_millis(500));
     }
@@ -397,8 +423,16 @@ pub fn hook(slots: usize, max: Duration) {
         return;
     }
     let since = Instant::now();
-    let Ok(Some(why)) = wait(&name, slots, max) else { return };
+    let turn = wait(&name, slots, max);
     let seconds = since.elapsed().as_secs().max(1);
+    let why = match turn {
+        Ok(Turn::Go(Some(why))) => why,
+        Ok(Turn::No(why)) => {
+            guard::log(&format!("did not start {name} after {seconds} s: {why}"));
+            return deny(&format!("aheno did not start `{name}`: this Mac is in strict mode and had no room for {seconds} s, because {why}. Nothing is broken. Do something light, and try the same command again in a few minutes."));
+        }
+        _ => return,
+    };
     guard::log(&format!("{name} waited {seconds} s, {why}"));
     let text =
         format!("aheno held `{name}` back for {seconds} s because {why}. This is normal, and the command itself is unchanged.");

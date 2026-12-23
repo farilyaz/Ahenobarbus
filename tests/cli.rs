@@ -11,6 +11,9 @@ const BIN: &str = env!("CARGO_BIN_EXE_aheno");
 const CALM: &str = "1 80 0 0";
 const DANGER: &str = "4 5 0 0";
 const HOT: &str = "1 80 0 2";
+/// The fifth number is the CPU use.
+const IDLE: &str = "1 80 0 0 20";
+const BUSY: &str = "1 80 0 0 90";
 
 struct Lab {
     dir: PathBuf,
@@ -297,8 +300,14 @@ fn check_answers_agents() {
 fn only_a_person_can_turn_protection_on() {
     let dir = temp("person");
     fs::create_dir_all(dir.join(".claude")).unwrap();
-    for command in ["setup", "install"] {
-        let out = Command::new(BIN).arg(command).env("HOME", &dir).stdin(Stdio::null()).output().unwrap();
+    for command in ["setup", "install", "mode safe", "mode strict"] {
+        let out = Command::new(BIN)
+            .args(command.split(' '))
+            .env("HOME", &dir)
+            .env("AHENO_HOME", &dir)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
         assert_eq!(out.status.code(), Some(2));
         assert!(String::from_utf8(out.stderr)
             .unwrap()
@@ -464,5 +473,53 @@ fn commands_that_waited_too_long_do_not_start_together() {
     let _ = long.wait();
     let at: Vec<i64> = fs::read_to_string(dir.join("at")).unwrap().lines().map(|l| l.parse().unwrap()).collect();
     assert!(at.len() == 2 && at[1] - at[0] >= 9, "{at:?}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn strict_mode_stops_every_job_before_the_limit() {
+    let mut lab = Lab::new("strict", 13);
+    fs::write(lab.dir.join("mode"), "strict").unwrap();
+    lab.set(IDLE);
+    lab.guard(true);
+    wait_for("both jobs on the cool cores", || lab.slowed(1) && lab.slowed(2));
+    assert!(!lab.paused(1) && !lab.paused(2), "there is room for both");
+    lab.set(BUSY);
+    wait_for("both jobs to stop, even the oldest", || lab.paused(1) && lab.paused(2));
+    lab.set(IDLE);
+    wait_for("both jobs to go on", || !lab.paused(1) && !lab.paused(2));
+    assert!(lab.slowed(1) && lab.slowed(2));
+    lab.set("1 80 0 1 20");
+    wait_for("both jobs to stop when it gets warm", || lab.paused(1) && lab.paused(2));
+    lab.signal_guard("KILL");
+    let free = |lab: &Lab| !lab.paused(1) && !lab.paused(2) && !lab.slowed(1) && !lab.slowed(2);
+    wait_for("everything back after a crash of the guard", || free(&lab));
+    lab.set(IDLE);
+    lab.guard(true);
+    wait_for("the cool cores again", || lab.slowed(1) && lab.slowed(2));
+    fs::write(lab.dir.join("mode"), "safe").unwrap();
+    wait_for("full speed in safe mode", || free(&lab));
+}
+
+#[test]
+fn strict_mode_starts_nothing_without_room() {
+    let dir = temp("closed");
+    fs::write(dir.join("mode"), "strict").unwrap();
+    let hook = |vitals: &str, tool: &str| {
+        fs::write(dir.join("vitals"), vitals).unwrap();
+        let input = format!(r#"{{"tool_name":"{tool}","tool_input":{{"command":"make"}}}}"#);
+        let line = format!("echo '{input}' | '{BIN}' hook --max-wait 1");
+        let mut c = Command::new("sh");
+        c.args(["-c", &line]).env("AHENO_HOME", &dir).env("AHENO_TEST_AGENTS", &dir).env_remove("AHENO_JOB");
+        String::from_utf8(c.env("AHENO_TEST_VITALS", dir.join("vitals")).output().unwrap().stdout).unwrap()
+    };
+    assert_eq!((hook(IDLE, "Bash"), hook(IDLE, "Agent")), (String::new(), String::new()));
+    for vitals in [BUSY, "1 80 0 0 65", "1 80 0 1 5", "1 20 0 0 5"] {
+        let said = (hook(vitals, "Bash"), hook(vitals, "Agent"));
+        assert!(said.0.contains("\"deny\"") && said.0.contains("strict mode"), "{vitals}: {said:?}");
+        assert!(said.1.contains("\"deny\"") && said.1.contains("strict mode"), "{vitals}: {said:?}");
+    }
+    fs::write(dir.join("mode"), "safe").unwrap();
+    assert!(!hook(BUSY, "Bash").contains("deny"), "safe mode never refuses a command");
     fs::remove_dir_all(dir).unwrap();
 }

@@ -1,9 +1,6 @@
 //! `aheno run`: heavy commands take turns. Turns are file locks, so macOS frees
 //! them even if we crash.
-use crate::{
-    mac,
-    policy::{self, Cause, Health, State},
-};
+use crate::{mac, mode};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -92,6 +89,7 @@ pub fn run(slots: usize, max_wait: Duration, cmd: &[String]) -> io::Result<i32> 
     let nested = std::env::var_os("AHENO_JOB").is_some();
     let mut _turn = None;
     if !nested {
+        let slots = if mode::strict() { 1 } else { slots };
         let mut told = false;
         let mut tell = |why: &str| {
             if !told {
@@ -115,14 +113,13 @@ pub fn run(slots: usize, max_wait: Duration, cmd: &[String]) -> io::Result<i32> 
         };
         let since = Instant::now();
         // Heat can last for hours, so it never holds a job back. Low memory passes.
-        let full = || {
-            matches!(
-                policy::assess(mac::vitals(), 0, policy::PAUSE_BELOW),
-                State { health: Health::Danger, cause: Cause::Memory, .. }
-            )
-        };
-        while full() && since.elapsed() < max_wait {
-            tell("your Mac is almost out of memory");
+        // In strict mode everything counts, for as long as it lasts.
+        while let Some(state) = mode::no_room() {
+            let strict = mode::strict();
+            if !strict && since.elapsed() >= max_wait {
+                break;
+            }
+            tell(&if strict { format!("strict mode: {}", state.why) } else { "your Mac is almost out of memory".into() });
             thread::sleep(Duration::from_millis(500));
         }
         drop(line);

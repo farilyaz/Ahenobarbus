@@ -26,6 +26,8 @@ pub enum Cause {
     /// Too many agents at once. Nothing is wrong yet, so slowing is enough.
     Crowd,
     Memory,
+    /// Only in strict mode: CPU is close to the most we allow.
+    Cpu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +37,7 @@ pub struct State {
     pub why: &'static str,
 }
 
-const FAST_SWAP: u64 = 768 << 20;
+const FAST_SWAP: u64 = 512 << 20;
 /// Percent of memory free.
 pub const PAUSE_BELOW: i32 = 15;
 
@@ -60,6 +62,33 @@ pub fn assess(v: Vitals, swap_growth: u64, pause_below: i32) -> State {
     }
 }
 
+/// Strict mode keeps CPU below 90%, so it has to act before that.
+pub const CPU_STOP: u32 = 85;
+const CPU_HIGH: u32 = 70;
+const CPU_ROOM: u32 = 60;
+
+/// Strict mode: warm already counts as danger, and so does a busy CPU.
+pub fn assess_strict(v: Vitals, swap_growth: u64, cpu: u32) -> State {
+    let normal = assess(v, swap_growth, PAUSE_BELOW);
+    let s = |health, cause, why| State { health, cause, why };
+    match normal {
+        State { health: Health::Danger, .. } => normal,
+        _ if v.thermal >= 1 => s(Health::Danger, Cause::Heat, "the Mac is getting warm"),
+        _ if cpu >= CPU_STOP => s(Health::Danger, Cause::Cpu, "CPU is near its limit"),
+        State { health: Health::Strained, .. } => normal,
+        _ if cpu >= CPU_HIGH => s(Health::Strained, Cause::Cpu, "CPU is busy"),
+        _ => normal,
+    }
+}
+
+/// Strict mode starts something heavy only on a calm Mac with CPU to spare.
+pub fn closed(s: State, cpu: u32) -> Option<State> {
+    if s.health == Health::Calm && cpu >= CPU_ROOM {
+        return Some(State { health: Health::Strained, cause: Cause::Cpu, why: "CPU is busy" });
+    }
+    (s.health != Health::Calm).then_some(s)
+}
+
 #[derive(Clone, Debug)]
 pub struct Job {
     pub id: Id,
@@ -71,6 +100,8 @@ pub struct Job {
     pub hungry: bool,
     /// Yours, not an agent's: held back last, let go first, and never slowed.
     pub local: bool,
+    /// An app you allowed us to pause. Only low memory touches it.
+    pub app: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,13 +165,47 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     Action::Wait
 }
 
+/// Strict mode. Every job runs on the efficient cores, so together they cannot fill
+/// the CPU. Unlike above, even the oldest one stops for heat or a busy CPU, for as
+/// long as that lasts.
+pub fn decide_strict(state: State, jobs: &[Job]) -> Action {
+    let running = || jobs.iter().filter(|j| j.paused_for.is_none());
+    if let Some(j) = running().find(|j| j.slowed_for.is_none() && !j.app) {
+        return Action::Slow(j.id);
+    }
+    let oldest = running().min_by_key(|j| (j.local, j.id.start)).map(|j| j.id);
+    let next_back = jobs.iter().filter(|j| j.paused_for.is_some()).min_by_key(|j| (!j.local, j.id.start));
+    let memory = state.cause == Cause::Memory;
+    if state.health == Health::Danger {
+        let newest = running()
+            .filter(|j| if memory { Some(j.id) != oldest } else { j.hungry && !j.app })
+            .max_by_key(|j| (!j.local, j.id.start));
+        if let Some(j) = newest {
+            return Action::Pause(j.id);
+        }
+    }
+    // With low memory one job has to go on, or none would finish and free it.
+    match next_back {
+        Some(j) if state.health == Health::Calm || (memory && oldest.is_none()) => Action::Resume(j.id),
+        _ => Action::Wait,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     const MAX: Duration = Duration::from_secs(90);
 
     fn job(n: u64, paused: Option<u64>) -> Job {
-        Job { id: id(n), paused_for: paused.map(Duration::from_secs), grace: false, slowed_for: None, hungry: true, local: false }
+        Job {
+            id: id(n),
+            paused_for: paused.map(Duration::from_secs),
+            grace: false,
+            slowed_for: None,
+            hungry: true,
+            local: false,
+            app: false,
+        }
     }
     fn slowed(n: u64) -> Job {
         Job { slowed_for: Some(Duration::from_secs(5)), ..job(n, None) }
@@ -195,6 +260,32 @@ mod tests {
         let crowd = State { health: Health::Strained, cause: Cause::Crowd, why: "" };
         assert_eq!(decide(crowd, &[job(1, None), job(2, None)], MAX), Action::Slow(id(2)));
         assert_eq!(decide(crowd, &[job(1, None), slowed(2)], MAX), Action::Wait);
+    }
+    #[test]
+    fn strict_mode_stops_before_the_limit() {
+        let see = |free_pct, thermal, cpu| assess_strict(Vitals { level: 1, free_pct, swap_used: 0, thermal }, 0, cpu);
+        assert_eq!(see(80, 0, 50).health, Health::Calm);
+        assert_eq!((see(80, 0, 75).health, see(80, 0, 85).health), (Health::Strained, Health::Danger));
+        assert_eq!((see(80, 1, 10).health, see(80, 1, 10).cause), (Health::Danger, Cause::Heat));
+        assert_eq!(see(5, 1, 99).cause, Cause::Memory);
+        assert!(closed(see(80, 0, 50), 50).is_none());
+        assert!(closed(see(80, 0, 65), 65).is_some() && closed(see(20, 0, 5), 5).is_some());
+    }
+    #[test]
+    fn strict_mode_slows_everything_and_may_stop_every_job() {
+        let state = |health, cause| State { health, cause, why: "" };
+        let busy = state(Health::Danger, Cause::Cpu);
+        assert_eq!(decide_strict(calm(), &[slowed(1), job(2, None)]), Action::Slow(id(2)));
+        assert_eq!(decide_strict(busy, &[slowed(1), slowed(2)]), Action::Pause(id(2)));
+        assert_eq!(decide_strict(busy, &[slowed(1), job(2, Some(5))]), Action::Pause(id(1)), "even the oldest");
+        assert_eq!(decide_strict(busy, &[job(2, Some(500))]), Action::Wait, "for as long as it takes");
+        assert_eq!(decide_strict(state(Health::Strained, Cause::Cpu), &[slowed(1), job(2, Some(5))]), Action::Wait);
+        assert_eq!(decide_strict(calm(), &[job(1, Some(5)), job(2, Some(5))]), Action::Resume(id(1)));
+        assert_eq!(decide_strict(full(), &[slowed(1), job(2, Some(5))]), Action::Wait);
+        assert_eq!(decide_strict(full(), &[job(1, Some(5)), job(2, Some(5))]), Action::Resume(id(1)));
+        let app = Job { app: true, local: true, ..job(3, None) };
+        assert_eq!(decide_strict(busy, std::slice::from_ref(&app)), Action::Wait);
+        assert_eq!(decide_strict(full(), &[slowed(1), app]), Action::Pause(id(3)));
     }
     #[test]
     fn never_pauses_the_only_job() {

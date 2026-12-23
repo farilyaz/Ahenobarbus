@@ -12,6 +12,7 @@ mod jobs;
 mod keeper;
 mod login;
 mod mac;
+mod mode;
 mod policy;
 mod queue;
 mod setup;
@@ -39,6 +40,7 @@ const HELP: &str = "
     aheno install            turn protection on, now and after every login
     aheno uninstall          turn it off, and undo the setup
     aheno guard              run the guard in this window, only watching
+    aheno mode [safe|strict] safe steps in when the Mac struggles, strict long before
     aheno apps               which apps may be paused as a last resort
 
   FOR AGENTS AND SCRIPTS
@@ -226,6 +228,22 @@ fn main() {
         Some("notify") => alert::test(),
         Some("leftovers") => leftovers(),
         Some("apps") => apps(rest),
+        Some("mode") => {
+            let strict = match rest {
+                [] => mode::strict(),
+                [m] if m == "safe" || m == "strict" => {
+                    if let Err(e) = setup::need_person(&format!("mode {m}")).and_then(|_| mode::set(m == "strict")) {
+                        fail(&e.to_string());
+                    }
+                    m == "strict"
+                }
+                _ => fail("try: aheno mode safe, or aheno mode strict"),
+            };
+            println!("{}", setup::explain(strict));
+            if ui::guard_mode() != "on" {
+                println!("Protection itself is off. Turn it on with: aheno setup");
+            }
+        }
         Some("log") => {
             let text = std::fs::read_to_string(home().join("history.log")).unwrap_or_default();
             let lines: Vec<&str> = text.lines().collect();

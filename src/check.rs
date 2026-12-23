@@ -1,6 +1,6 @@
 //! `aheno check`: what an agent asks before it starts something heavy.
 use crate::{
-    keeper, mac,
+    keeper, mac, mode,
     policy::{self, Cause, Health, State},
     ui,
 };
@@ -48,7 +48,10 @@ fn quoted(text: &str) -> String {
 pub fn run(json: bool) -> i32 {
     let v = mac::vitals();
     let state = policy::assess(v, 0, policy::PAUSE_BELOW);
-    let answer = Answer::to(state);
+    let (state, answer) = match mode::no_room().filter(|_| mode::strict()) {
+        Some(closed) => (closed, Answer::Wait),
+        None => (state, Answer::to(state)),
+    };
     let ids = keeper::touched();
     let table = if ids.is_empty() { Default::default() } else { mac::processes() };
     let held: Vec<_> = ids.iter().filter_map(|id| table.get(&id.pid).filter(|p| p.id == *id)).collect();
@@ -57,13 +60,14 @@ pub fn run(json: bool) -> i32 {
         let list: Vec<String> =
             held.iter().map(|p| format!(r#"{{"pid":{},"name":{},"state":"{}"}}"#, p.id.pid, quoted(&p.name), word(p))).collect();
         println!(
-            r#"{{"answer":"{}","reason":{},"advice":{},"memory_free_percent":{},"heat":"{}","guard":"{}","held_back":[{}]}}"#,
+            r#"{{"answer":"{}","reason":{},"advice":{},"memory_free_percent":{},"heat":"{}","guard":"{}","mode":"{}","held_back":[{}]}}"#,
             answer.word(),
             quoted(state.why),
             quoted(answer.advice()),
             v.free_pct,
             ui::heat(v.thermal),
             ui::guard_mode(),
+            if mode::strict() { "strict" } else { "safe" },
             list.join(",")
         );
     } else {

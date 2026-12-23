@@ -1,6 +1,6 @@
 //! `aheno setup`: a person decides what is turned on. Agents can ask for it, but
 //! cannot answer.
-use crate::{connect, login, mac, policy};
+use crate::{connect, login, mac, mode, policy};
 use std::{
     env, fs,
     io::{self, IsTerminal, Write},
@@ -118,21 +118,31 @@ fn ask(question: &str) -> io::Result<String> {
     Ok(line.trim().to_lowercase())
 }
 
+pub fn explain(strict: bool) -> &'static str {
+    if strict {
+        "Strict: heavy commands start one at a time, and only while the Mac is calm. Agent jobs stay on the\nefficient cores, and stop before CPU reaches 90% or the Mac gets warm. Safest, and slowest."
+    } else {
+        "Safe: agents work at full speed until the Mac struggles. Then the newest jobs give way."
+    }
+}
+
 pub fn run() -> io::Result<()> {
     need_person("setup")?;
     let v = mac::vitals();
     println!("\n  Ahenobarbus keeps this Mac responsive while AI agents work.");
     println!("  Right now: {}, {}% of memory free.\n", policy::assess(v, 0, policy::PAUSE_BELOW).why, v.free_pct);
-    println!("  1  Protect    slow or pause the newest agent jobs when the Mac is in trouble");
-    println!("  2  Watch      only notify, never touch anything");
-    println!("  3  Not now\n");
-    println!("  1 and 2 also start at login. Nothing is ever killed, and `aheno uninstall` undoes it.\n");
-    match ask("  Which one? [1/2/3]")?.as_str() {
-        "1" => {
+    println!("  1  Safe       full speed, until the Mac struggles. Then the newest agent jobs give way");
+    println!("  2  Strict     one heavy job at a time, on the cool cores, and only while the Mac is calm");
+    println!("  3  Watch      only notify, never touch anything");
+    println!("  4  Not now\n");
+    println!("  1 to 3 also start at login. Nothing is ever killed, and `aheno uninstall` undoes it.\n");
+    match ask("  Which one? [1/2/3/4]")?.as_str() {
+        choice @ ("1" | "2") => {
+            mode::set(choice == "2")?;
             login::install(&["--enforce".into()])?;
-            println!("  Protection is on.\n");
+            println!("  Protection is on. Change it any time with: aheno mode safe, or aheno mode strict\n");
         }
-        "2" => {
+        "3" => {
             login::install(&[])?;
             println!("  Watching. It will not touch anything.\n");
         }

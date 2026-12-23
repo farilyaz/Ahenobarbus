@@ -74,13 +74,13 @@ fn thermal() -> u64 {
     }
 }
 
-/// `AHENO_TEST_VITALS` points to a file holding "level free_pct swap_mb thermal".
+/// `AHENO_TEST_VITALS` points to a file holding "level free_pct swap_mb thermal", and maybe the CPU.
 /// The tests use it to rehearse an emergency without causing one.
 pub fn vitals() -> Vitals {
     if let Ok(path) = std::env::var("AHENO_TEST_VITALS") {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let n: Vec<u64> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-        if let [level, free, swap, heat] = n[..] {
+        if let [level, free, swap, heat, ..] = n[..] {
             return Vitals { level: level as i32, free_pct: free as i32, swap_used: swap << 20, thermal: heat };
         }
     }
@@ -120,7 +120,9 @@ pub fn cpu_ticks() -> [u32; 4] {
 
 /// Percent of all cores together, between two readings.
 pub fn cpu_percent(before: [u32; 4], after: [u32; 4]) -> u32 {
-    if let Some(fake) = std::env::var("AHENO_TEST_CPU").ok().and_then(|s| s.parse().ok()) {
+    let file = std::env::var("AHENO_TEST_VITALS").ok().and_then(|p| std::fs::read_to_string(p).ok());
+    let fake = file.and_then(|t| t.split_whitespace().nth(4).map(String::from)).or_else(|| std::env::var("AHENO_TEST_CPU").ok());
+    if let Some(fake) = fake.and_then(|s| s.parse().ok()) {
         return fake;
     }
     share(before, after)
