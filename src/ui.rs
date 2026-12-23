@@ -424,7 +424,7 @@ fn demo(second: usize) -> View {
     let (rows, hidden) = group(jobs.into_iter().filter_map(row).collect(), 8);
     let cpu = (rows.iter().map(|r| r.cpu).sum::<f32>() as i32 + 6 + s as i32 % 4).min(100);
     View {
-        vitals: policy::Vitals { level: 1, free_pct: 100 - used, swap_used: (used as u64) << 24, thermal },
+        vitals: policy::Vitals { level: 1, free_pct: 100 - used, swap_used: (used as u64) << 24, thermal, disk_mb: 99_999 },
         cpu: cpu as f32,
         used: used as f32,
         past: vec![],
@@ -563,7 +563,7 @@ mod tests {
     }
     fn view() -> View {
         View {
-            vitals: policy::Vitals { level: 1, free_pct: 51, swap_used: 4 << 30, thermal: 2 },
+            vitals: policy::Vitals { level: 1, free_pct: 51, swap_used: 4 << 30, thermal: 2, disk_mb: 99_999 },
             cpu: 91.0,
             used: 49.0,
             past: vec![40, 91],

@@ -74,14 +74,31 @@ fn thermal() -> u64 {
     }
 }
 
-/// `AHENO_TEST_VITALS` points to a file holding "level free_pct swap_mb thermal", and maybe the CPU.
+/// Free space where macOS keeps its swap files. If we cannot tell, assume enough.
+fn disk_mb() -> u64 {
+    let mut s: libc::statfs = unsafe { mem::zeroed() };
+    let ok = unsafe { libc::statfs(c"/System/Volumes/VM".as_ptr(), &mut s) } == 0;
+    if ok {
+        (s.f_bavail * s.f_bsize as u64) >> 20
+    } else {
+        99_999
+    }
+}
+
+/// `AHENO_TEST_VITALS` points to a file holding "level free_pct swap_mb thermal", and maybe the CPU and the free disk in MB.
 /// The tests use it to rehearse an emergency without causing one.
 pub fn vitals() -> Vitals {
     if let Ok(path) = std::env::var("AHENO_TEST_VITALS") {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let n: Vec<u64> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
         if let [level, free, swap, heat, ..] = n[..] {
-            return Vitals { level: level as i32, free_pct: free as i32, swap_used: swap << 20, thermal: heat };
+            return Vitals {
+                level: level as i32,
+                free_pct: free as i32,
+                swap_used: swap << 20,
+                thermal: heat,
+                disk_mb: n.get(5).copied().unwrap_or(99_999),
+            };
         }
     }
     Vitals {
@@ -89,6 +106,7 @@ pub fn vitals() -> Vitals {
         free_pct: sysctl::<i32>("kern.memorystatus_level").unwrap_or(100),
         swap_used: sysctl::<libc::xsw_usage>("vm.swapusage").map_or(0, |s| s.xsu_used),
         thermal: thermal(),
+        disk_mb: disk_mb(),
     }
 }
 

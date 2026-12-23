@@ -10,6 +10,7 @@ use std::{
 const BIN: &str = env!("CARGO_BIN_EXE_aheno");
 const CALM: &str = "1 80 0 0";
 const DANGER: &str = "4 5 0 0";
+const WARM: &str = "1 80 0 1";
 const HOT: &str = "1 80 0 2";
 /// The fifth number is the CPU use.
 const IDLE: &str = "1 80 0 0 20";
@@ -163,9 +164,12 @@ fn heat_slows_jobs_and_a_killed_guard_restores_them() {
     for (n, sig) in [(6, ""), (7, "KILL"), (8, "TERM")] {
         let mut lab = Lab::new(&format!("heat{n}"), n);
         lab.guard(true);
-        lab.set(HOT);
+        lab.set(WARM);
         wait_for("job to slow", || lab.slowed(2));
-        assert!(!lab.paused(1) && !lab.slowed(1), "the oldest job keeps full speed");
+        assert!(!lab.paused(1) && !lab.slowed(1), "the oldest job keeps full speed while it is only warm");
+        lab.set(HOT);
+        wait_for("the oldest to slow too", || lab.slowed(1));
+        assert!(!lab.paused(1), "one job always goes on");
         if sig.is_empty() {
             lab.set(CALM);
         } else {

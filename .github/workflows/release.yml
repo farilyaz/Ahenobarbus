@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --locked
-      - name: Build for Apple silicon and Intel
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: scripts/package.sh
+      - name: Install it the way people do
         run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
-          lipo -create -output aheno target/{aarch64,x86_64}-apple-darwin/release/aheno
-          codesign --force --sign - aheno
-          ./aheno --version
-          tar czf aheno-macos.tar.gz aheno LICENSE README.md
-          shasum -a 256 aheno-macos.tar.gz > aheno-macos.tar.gz.sha256
-      - run: gh release create "$GITHUB_REF_NAME" aheno-macos.tar.gz aheno-macos.tar.gz.sha256 --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md
+          AHENO_FROM="file://$PWD/dist" AHENO_DIR="$RUNNER_TEMP/bin" sh install.sh
+          "$RUNNER_TEMP/bin/aheno" check || true
+      - name: Release
+        run: |
+          awk '/^## /{n++} n==1 && !/^## /' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 install.sh --title "$GITHUB_REF_NAME" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}

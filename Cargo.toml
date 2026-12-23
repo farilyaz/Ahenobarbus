@@ -1,6 +1,6 @@
 [package]
 name = "ahenobarbus"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.82"
 description = "Keeps your Mac responsive while many AI agents run"
@@ -20,6 +20,8 @@ libc = "0.2"
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
+codegen-units = 1
+panic = "abort"
 strip = true

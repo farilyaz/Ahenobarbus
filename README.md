@@ -15,12 +15,12 @@ It helps keep a swarm of local agents from hanging or crashing your Mac.
 
 </div>
 
-Every agent starts its own builds, tests and scripts, and none of them knows about the others. Together they can overheat your Mac, fill its memory and hang it.
+Does your Mac freeze, overheat or run out of memory when you run several Claude Code or Codex agents? Every agent starts its own builds, tests and scripts, and none of them knows about the others.
 
 Ahenobarbus shares the machine between them, one step at a time:
 
 1. **Wait.** A heavy command starts only when there is room. The others stand in line.
-2. **Slow.** If your Mac gets hot, the newest jobs slow down.
+2. **Cool.** If your Mac gets warm, the newer jobs move to its cooler, slower cores. If it gets hot, all agent jobs do.
 3. **Pause.** If memory runs out, the newest agent jobs pause first. Your own builds, and apps you allow, come last.
 4. **Tell you.** You get an alert when too many agents work at once, or when only you can help, with the app to close.
 
@@ -34,7 +34,7 @@ When things are calm, everything carries on where it stopped. The oldest agent j
 | **New heavy commands** | wait for room, then start | one at a time, only while the Mac is calm. Otherwise refused, with a reason |
 | **Agent jobs** | full speed until there is trouble | always on the efficient cores |
 | **CPU** | alerts you above 75% | pauses agent jobs from 85%, to bring it back under 90% |
-| **Heat** | slows jobs, then pauses them | pauses all of them as soon as it gets warm |
+| **Heat** | moves jobs to the cooler cores, then pauses all but one | pauses all of them as soon as it gets warm |
 
 Switch any time with `aheno mode strict` or `aheno mode safe`. Strict is slower, and it can only hold back agents, builds and scripts: if your own apps use all of the CPU, it pauses every job and leaves your apps alone.
 
@@ -49,6 +49,15 @@ We overloaded an 8 GB MacBook Air on purpose: a new agent every 2 seconds, each 
 | strict mode | **0.04 s** | 26% |
 
 A hang is how long the Mac took to start a tiny program, normally 7 ms. One run each, with pretend agents, real memory and real heat. Paused jobs can wait for a minute or more. Strict started with more memory free (58%). In another strict run, while other programs already kept the CPU full, the worst was 0.4 s. `scripts/crash.py` repeats it, at your own risk.
+
+Then more than the Mac can hold: 24 agents that each want 500 MB, 12 GB in all. We never ran this one without protection, as it could take the Mac down.
+
+| 24 agents, 12 GB wanted | Longest hang | Least memory free | Killed by macOS |
+| --- | --- | --- | --- |
+| safe mode, twice | **0.18 and 0.07 s** | 25 and 26% | nothing |
+| strict mode, once | **0.04 s** | 27% | nothing |
+
+Not every job finished: the test ends each one after 75 seconds.
 
 Two agents with 8 busy workers each kept the CPU above 90% for 97% of the time. In strict mode it was 10 to 15%: mostly the first second, before the jobs are noticed, and short spikes from other programs.
 
@@ -105,7 +114,7 @@ Setup can teach this to Gemini CLI and OpenCode. Turning protection on is always
 
 ## Status
 
-Early, and macOS only. Waiting, slowing, pausing and recovery are tested, even when the guard itself crashes. In our overload test it prevented a 10-second hang. We have not driven a Mac all the way to a crash, so that part is not proven. If your Mac often hangs, [try it and tell me what happens](https://github.com/farilyaz/Ahenobarbus/issues).
+Early, and macOS only. Waiting, slowing, pausing and recovery are tested, even when the guard itself crashes. In our overload test it prevented a 10-second hang. It also kept an 8 GB Mac usable while agents asked for 12 GB. We have not crashed a Mac without it to compare, so we cannot say it prevents every crash. If your Mac often hangs, [try it and tell me what happens](https://github.com/farilyaz/Ahenobarbus/issues).
 
 [How it works, and its limits](docs/details.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 

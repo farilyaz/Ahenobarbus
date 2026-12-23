@@ -9,6 +9,7 @@ the Mac struggles. "safe" and "strict" do the same while the guard protects it.
     scripts/crash.py target/release/aheno without 20 400 8000
     scripts/crash.py target/release/aheno safe 20 400 8000 14   # as many agents as before
     scripts/crash.py target/release/aheno strict 20 400 8000 14
+    scripts/crash.py target/release/aheno safe 24 500 12000     # more than an 8 GB Mac has
 
 The numbers are: most agents, MB per job, most MB in all, and agents to match.
 Three separate stops: this script, a watchdog process, and a deadline inside every job.

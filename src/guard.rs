@@ -158,6 +158,18 @@ pub fn app_sizes(table: &Table) -> Vec<(String, u64)> {
     sizes
 }
 
+/// The app that used the most CPU since `before`.
+fn busiest_app(table: &Table, before: &HashMap<Id, u64>) -> Option<String> {
+    let mut used: HashMap<&str, u64> = HashMap::new();
+    let paths: Vec<_> = table.values().map(|p| (p, mac::path(p.id.pid))).collect();
+    for (p, path) in &paths {
+        if let (Some(app), Some(was)) = (agents::app_name(path), before.get(&p.id)) {
+            *used.entry(app).or_default() += p.cpu_ns.saturating_sub(*was);
+        }
+    }
+    used.into_iter().filter(|(_, ns)| *ns > 0).max_by_key(|(_, ns)| *ns).map(|(app, _)| app.into())
+}
+
 fn biggest_app(table: &Table) -> Option<(String, u64)> {
     app_sizes(table).into_iter().next().filter(|(_, mem)| *mem > 512 << 20)
 }
@@ -208,7 +220,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut apps: Vec<App> = vec![];
     let mut crowded = false;
     let mut over_cap = false;
-    let mut stuck: Option<Instant> = None;
+    // Since when nothing helps, and how much CPU everything had used by then.
+    let mut stuck: Option<(Instant, HashMap<Id, u64>)> = None;
     let mut asked_help = false;
     println!(
         "watching{}",
@@ -378,13 +391,21 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             (true, false) => running.div_ceil(2).max(1),
             _ => 1,
         };
+        // Moving to the efficient cores harms nothing, so for heat all jobs move at once.
+        // Then see if that is enough before pausing any.
+        let mut moved = false;
         while steps > 0 && (urgent || Instant::now() >= quiet_until) {
             let label = |id: Id| {
                 let w = work.iter().find(|w| w.id == id).expect("came from this list");
                 (w, format!("{} (pid {}, {} MB)", w.name, id.pid, w.mem >> 20))
             };
             let action = if strict { policy::decide_strict(state, &list) } else { policy::decide(state, &list, o.max_pause) };
-            let at_once = strict && matches!(action, Action::Slow(_));
+            let at_once = matches!(action, Action::Slow(_)) && (strict || state.cause == Cause::Heat);
+            if moved && !at_once && !strict {
+                quiet_until = Instant::now() + tick * 3;
+                break;
+            }
+            moved |= at_once;
             if !at_once {
                 steps -= 1;
                 quiet_until = Instant::now() + tick * if action == Action::Wait || urgent { 0 } else { 3 };
@@ -441,12 +462,29 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     resume(&h, keeper)?;
                     steps = 0;
                 }
-                Action::Wait if state.health == Health::Danger && state.cause == Cause::Memory && o.only.is_none() => {
+                Action::Wait
+                    if state.health == Health::Danger
+                        && matches!(state.cause, Cause::Memory | Cause::Heat)
+                        && o.only.is_none() =>
+                {
                     // Everything we may touch is held already. If that does not
                     // help within a few checks, the rest is up to you.
                     steps = 0;
-                    let long = stuck.get_or_insert_with(Instant::now).elapsed() >= tick * SETTLE;
-                    if let Some((app, mem)) = biggest_app(&table).filter(|_| long && !asked_help) {
+                    let (since, before) =
+                        stuck.get_or_insert_with(|| (Instant::now(), table.values().map(|p| (p.id, p.cpu_ns)).collect()));
+                    let long = since.elapsed() >= tick * SETTLE;
+                    if state.cause == Cause::Heat {
+                        if long && !asked_help {
+                            asked_help = true;
+                            let app = busiest_app(&table, before).unwrap_or("Something else".into());
+                            say(&format!("still hot, and nothing left to hold back. {app} uses the most CPU"));
+                            alerts.send(
+                                Kind::Help,
+                                "Your Mac is still hot",
+                                &format!("{app} uses the most CPU. Closing it or turning on Low Power Mode cools it down."),
+                            );
+                        }
+                    } else if let Some((app, mem)) = biggest_app(&table).filter(|_| long && !asked_help) {
                         asked_help = true;
                         let gb = mem as f64 / (1u64 << 30) as f64;
                         say(&format!("nothing left to hold back. {app} uses the most memory: {gb:.1} GB"));

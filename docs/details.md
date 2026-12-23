@@ -8,14 +8,26 @@ On a small Mac, macOS can report a memory "warning" while everything feels fine,
 
 | Sign | What it does |
 | --- | --- |
-| macOS reports warm or hot | Moves the newest busy jobs to the slower, cooler cores |
-| Still hot after that | Pauses the newest one |
+| macOS reports extra heat | Moves every busy agent job except the oldest to the slower, cooler cores |
+| macOS reports that it is hot | Moves the oldest there too, then pauses the newest, one at a time |
+| Still hot, with nothing left to hold back | Names the app that uses the most CPU, and suggests Low Power Mode |
 | 15% or less of memory is free | Pauses the newest job |
 | Swap grows by 768 MB in about 10 seconds | Pauses the newest job |
 | macOS reports critical memory pressure | Pauses the newest job |
 | More agents work at once than `--max-agents`, and CPU is over your cap | Alerts you, and slows the newest busy jobs |
 
 When things get tense it looks four times a second. If memory is running out it pauses half of the agent jobs at once, because a swarm can fill it within seconds. It also acts when it notices that your Mac is stalling. Otherwise it waits about 3 seconds between steps to see the effect. It undoes a step once things have been calm for 10 seconds.
+
+### Cooling
+
+A program cannot make a Mac lose heat faster, only make it produce less. The efficient cores do that best. With one busy worker per core on an M2 MacBook Air, `scripts/heat.py` measured:
+
+| | Power | Work per second | Work per joule |
+| --- | --- | --- | --- |
+| all cores | 13.2 and 14.1 W | 26,508 and 28,910 | 2,010 and 2,051 |
+| only the efficient cores | **0.5 and 0.4 W** | 3,132 and 2,946 | **6,392 and 6,715** |
+
+So a job there is about 9 times slower while it lasts, but does the same work with a third of the energy. This is the power of those workers as macOS counts it, not a temperature. Intel Macs have no such cores.
 
 ### Strict mode
 
@@ -44,7 +56,7 @@ It never touches:
 - your apps, unless you allowed it
 - MCP servers, dev servers and databases it recognizes
 - jobs that another tool has already paused
-- the oldest heavy job, so work always moves forward
+- the oldest heavy job, so work always moves forward. It is never paused, only moved to the cooler cores while the Mac is hot
 
 Nothing is ever killed. A paused job continues exactly where it stopped. No job is held back for more than 90 seconds at once, unless you change that.
 

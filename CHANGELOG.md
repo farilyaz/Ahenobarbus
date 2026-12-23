@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
+- One-command install, without Rust: a download of about 0.3 MB for your chip, checked before it is installed
+- The program is about a fifth smaller
+- It notices when the disk is almost too full for swap, which is when macOS starts to kill programs
+- Better cooling: when it gets warm all newer jobs move to the cooler cores at once, when it is hot the oldest does too, and if that is not enough it names the app to close
+- `q` or Escape closes the dashboard
 - Two modes: safe steps in when the Mac struggles, strict long before that. Switch with `aheno mode safe` or `aheno mode strict`
 - Faster: it looks four times a second when things get tense, and pauses half of the agent jobs at once when memory runs out
 - It notices when your Mac stalls, and acts on it

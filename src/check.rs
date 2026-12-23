@@ -90,7 +90,8 @@ mod tests {
 
     #[test]
     fn only_low_memory_says_wait() {
-        let ask = |free_pct, thermal| Answer::to(assess(Vitals { level: 1, free_pct, swap_used: 0, thermal }, 0, 15));
+        let ask =
+            |free_pct, thermal| Answer::to(assess(Vitals { level: 1, free_pct, swap_used: 0, thermal, disk_mb: 99_999 }, 0, 15));
         assert_eq!(ask(80, 0), Answer::Go);
         assert_eq!(ask(80, 3), Answer::Careful);
         assert_eq!(ask(20, 0), Answer::Careful);
