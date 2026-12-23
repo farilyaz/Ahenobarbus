@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Two modes: safe steps in when the Mac struggles, strict long before that. Switch with `aheno mode safe` or `aheno mode strict`
+- Faster: it looks four times a second when things get tense, and pauses half of the agent jobs at once when memory runs out
+- It notices when your Mac stalls, and acts on it
+- A strained Mac never takes a second heavy job because the first one looks light
 - A new dashboard: bitmap numbers, fading charts, and every app with its agents, such as 3 in the Claude app and 2 in the Codex app
 - An alert when too many agents work at once, and their newest jobs are slowed
 - When memory runs out: agent jobs pause first, then your own builds, then apps you allowed with `aheno apps`

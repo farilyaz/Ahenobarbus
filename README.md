@@ -26,6 +26,18 @@ Ahenobarbus shares the machine between them, one step at a time:
 
 When things are calm, everything carries on where it stopped. The oldest agent job always keeps going. Nothing is ever killed.
 
+## Two modes
+
+| | Safe (default) | Strict |
+| --- | --- | --- |
+| **Steps in** | when your Mac starts to struggle | long before that |
+| **New heavy commands** | wait for room, then start | one at a time, only while the Mac is calm. Otherwise refused, with a reason |
+| **Agent jobs** | full speed until there is trouble | always on the efficient cores |
+| **CPU** | alerts you above 75% | pauses agent jobs from 85%, to bring it back under 90% |
+| **Heat** | slows jobs, then pauses them | pauses all of them as soon as it gets warm |
+
+Switch any time with `aheno mode strict` or `aheno mode safe`. Strict is slower, and it can only hold back agents, builds and scripts: if your own apps use all of the CPU, it pauses every job and leaves your apps alone.
+
 ## Does it work?
 
 We overloaded an 8 GB MacBook Air on purpose: a new agent every 2 seconds, each with a job growing to 400 MB, and all protection at its default settings.
@@ -33,9 +45,12 @@ We overloaded an 8 GB MacBook Air on purpose: a new agent every 2 seconds, each 
 | 14 agents | Longest hang | Least memory free |
 | --- | --- | --- |
 | without | **10.4 s**, then we stopped it | 10% |
-| with | **0.6 s** | 25% |
+| safe mode | **0.02 s** | 26% |
+| strict mode | **0.04 s** | 26% |
 
-A hang is how long the Mac took to start a tiny program, normally 7 ms. One run each, with pretend agents, real memory and real heat. Paused jobs waited up to 67 s. `scripts/crash.py` repeats it, at your own risk.
+A hang is how long the Mac took to start a tiny program, normally 7 ms. One run each, with pretend agents, real memory and real heat. Paused jobs can wait for a minute or more. Strict started with more memory free (58%). In another strict run, while other programs already kept the CPU full, the worst was 0.4 s. `scripts/crash.py` repeats it, at your own risk.
+
+Two agents with 8 busy workers each kept the CPU above 90% for 97% of the time. In strict mode it was 10 to 15%: mostly the first second, before the jobs are noticed, and short spikes from other programs.
 
 Four real Claude Code agents, each asked to build and test its own copy of this project at the same moment, on an 8 GB MacBook Air with default settings. Two rounds each:
 
@@ -72,6 +87,7 @@ Setup asks whether to protect your Mac or only watch it, and connects Claude Cod
 aheno              # how your Mac is doing
 aheno top          # live: every app, its agents and their jobs
 aheno log          # what it held back, and why
+aheno mode strict  # hold back long before your Mac struggles
 aheno apps         # let an app be paused as a last resort
 aheno leftovers    # processes your agents forgot
 ```

@@ -120,7 +120,7 @@ fn ask(question: &str) -> io::Result<String> {
 
 pub fn explain(strict: bool) -> &'static str {
     if strict {
-        "Strict: heavy commands start one at a time, and only while the Mac is calm. Agent jobs stay on the\nefficient cores, and stop before CPU reaches 90% or the Mac gets warm. Safest, and slowest."
+        "Strict: heavy commands start one at a time, and only while the Mac is calm. Agent jobs stay on the\nefficient cores, and pause when CPU gets close to 90% or the Mac gets warm. Safest, and slowest."
     } else {
         "Safe: agents work at full speed until the Mac struggles. Then the newest jobs give way."
     }

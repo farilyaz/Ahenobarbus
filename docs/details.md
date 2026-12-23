@@ -15,7 +15,20 @@ On a small Mac, macOS can report a memory "warning" while everything feels fine,
 | macOS reports critical memory pressure | Pauses the newest job |
 | More agents work at once than `--max-agents`, and CPU is over your cap | Alerts you, and slows the newest busy jobs |
 
-When memory is running out it acts every second, because a swarm can fill it within seconds. Otherwise it waits about 3 seconds between steps to see the effect. It undoes a step once things have been calm for 10 seconds.
+When things get tense it looks four times a second. If memory is running out it pauses half of the agent jobs at once, because a swarm can fill it within seconds. It also acts when it notices that your Mac is stalling. Otherwise it waits about 3 seconds between steps to see the effect. It undoes a step once things have been calm for 10 seconds.
+
+### Strict mode
+
+`aheno mode strict` changes this:
+
+- Every agent job, and every build of yours, moves to the efficient cores as soon as it is noticed. On an M2 those are 4 of 8, so such jobs together cannot fill the CPU. Intel Macs have no such cores, so there only pausing helps.
+- From 85% CPU it pauses every busy agent job, even the oldest, for as long as it takes. Your own builds follow if that is not enough. They go on once CPU is below 70%.
+- As soon as macOS reports any extra heat, all busy jobs pause until it is gone.
+- A heavy command starts only when no other one runs, CPU is below 60%, the Mac is cool and at least 25% of memory is free. After 4 minutes without room it is refused, and the agent is told to try again later. The same goes for new subagents, after 20 seconds. `aheno run` keeps waiting.
+
+A new job that did not wait in line can still fill the CPU for about a second before it is noticed, and your own apps always can. Agents may give up on a command that is paused for long.
+
+### Who goes first
 
 The order is always the same: agent jobs, newest first. Then builds and scripts you started in a terminal yourself. Then apps you allowed with `aheno apps allow <name>`, never the one in front. If memory is still short, it tells you which app to close.
 
