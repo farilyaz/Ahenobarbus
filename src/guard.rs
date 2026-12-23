@@ -369,11 +369,11 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
 
         // Cooling takes a while, so look at the effect of each step first. A swarm
         // can fill memory within seconds, so there half of the jobs stop at once.
-        let urgent = state.health == Health::Danger && matches!(state.cause, Cause::Memory | Cause::Cpu);
+        let urgent = state.health == Health::Danger && (strict || state.cause == Cause::Memory);
         // Yours are not counted: they go one by one, once pausing agents did not help.
         let running = list.iter().filter(|j| j.paused_for.is_none() && !j.local).count();
         let mut steps = if urgent { running.div_ceil(2).max(1) } else { 1 };
-        while steps > 0 && Instant::now() >= quiet_until {
+        while steps > 0 && (urgent || Instant::now() >= quiet_until) {
             let label = |id: Id| {
                 let w = work.iter().find(|w| w.id == id).expect("came from this list");
                 (w, format!("{} (pid {}, {} MB)", w.name, id.pid, w.mem >> 20))

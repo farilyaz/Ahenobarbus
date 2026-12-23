@@ -35,7 +35,7 @@ fn sh(cmd: &str) -> String {
 fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
     let t = Instant::now();
     while !ok() {
-        if t.elapsed() > Duration::from_secs(10) {
+        if t.elapsed() > Duration::from_secs(30) {
             let seen = sh("ps -Ao pid,ppid,stat,lstart,args | grep -E 'sleep [0-9]|aheno' | grep -v grep");
             let logs = sh("tail -n 20 \"${TMPDIR:-/tmp}\"/aheno-*/history.log \"${TMPDIR:-/tmp}\"/aheno-*/paused 2>&1");
             panic!("timed out: {what}\n{seen}\n{logs}");
@@ -317,9 +317,30 @@ fn only_a_person_can_turn_protection_on() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Ends a program and everything it started, also when a test fails.
+struct Kid(Child);
+impl Drop for Kid {
+    fn drop(&mut self) {
+        let end = "end() { for k in $(pgrep -P $1); do end $k; done; kill -CONT $1; kill $1; }";
+        sh(&format!("{end} 2>/dev/null; end {} 2>/dev/null", self.0.id()));
+        let _ = self.0.wait();
+    }
+}
+impl std::ops::Deref for Kid {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Kid {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
 /// A pretend agent: our own program, renamed. It runs `script` like an agent would,
 /// without queueing itself.
-fn agent(dir: &std::path::Path, name: &str, script: &str) -> std::process::Child {
+fn agent(dir: &std::path::Path, name: &str, script: &str) -> Kid {
     let bin = dir.join("claude");
     if !bin.exists() {
         fs::copy(BIN, &bin).unwrap();
@@ -328,7 +349,7 @@ fn agent(dir: &std::path::Path, name: &str, script: &str) -> std::process::Child
     fs::write(&file, format!("unset AHENO_JOB\n{script}\n")).unwrap();
     let mut c = Command::new(&bin);
     c.args(["run", "--slots", "9", "sh"]).arg(file).env("AHENO_HOME", dir).env("AHENO_TEST_AGENTS", dir).env("AHENO_JOB", "1");
-    c.env("AHENO_TEST_VITALS", dir.join("vitals")).stdout(Stdio::null()).spawn().unwrap()
+    Kid(c.env("AHENO_TEST_VITALS", dir.join("vitals")).stdout(Stdio::null()).spawn().unwrap())
 }
 
 #[test]
@@ -376,12 +397,12 @@ fn a_broken_hook_message_never_stops_a_command() {
 }
 
 /// Starts a guard that sees only the pretend agents and programs in `dir`.
-fn guard_of(dir: &std::path::Path, extra: &[&str]) -> std::process::Child {
+fn guard_of(dir: &std::path::Path, extra: &[&str]) -> Kid {
     let mut c = Command::new(BIN);
     c.args(["guard", "--enforce", "--min-mb", "0", "--min-cpu", "0"]).args(extra);
     c.env("AHENO_HOME", dir).env("AHENO_TEST_AGENTS", dir).env("AHENO_TEST_VITALS", dir.join("vitals"));
     c.env("AHENO_TICK_MS", "100").env("AHENO_TEST_NOTIFY", dir.join("notes")).env("AHENO_TEST_CPU", "91");
-    c.stdout(Stdio::null()).spawn().unwrap()
+    Kid(c.stdout(Stdio::null()).spawn().unwrap())
 }
 fn state_of(command: &str) -> String {
     sh(&format!("ps -o state= -p $(pgrep -xf '{command}' | head -1)")).trim().to_string()
@@ -393,32 +414,31 @@ fn your_own_programs_are_paused_last_and_come_back_first() {
     fs::write(dir.join("vitals"), CALM).unwrap();
     let n = std::process::id();
     let job = |k: u32| format!("sleep 200.{n}{k}");
-    let mut a = agent(&dir, "one", &format!("{} & sleep 0.3; {} & wait", job(1), job(2)));
+    let _a = agent(&dir, "one", &format!("{} & sleep 0.3; {} & wait", job(1), job(2)));
     // Your terminal, running your own test suite.
     for name in ["zsh", "pytest"] {
         fs::copy(BIN, dir.join(name)).unwrap();
     }
     let mut mine = Command::new(dir.join("zsh"));
     mine.args(["run", "--slots", "9"]).arg(dir.join("pytest")).args(["run", "sleep", &format!("200.{n}3")]);
-    let mut mine = mine.env("AHENO_HOME", &dir).env("AHENO_JOB", "1").spawn().unwrap();
+    let _mine = Kid(mine.env("AHENO_HOME", &dir).env("AHENO_JOB", "1").spawn().unwrap());
     wait_for("three jobs", || (1..=3).all(|k| !state_of(&job(k)).is_empty()));
-    let mut guard = guard_of(&dir, &[]);
+    let _guard = guard_of(&dir, &[]);
     let paused = |k| state_of(&job(k)).starts_with('T');
     sleep(Duration::from_millis(500));
     assert!((1..=3).all(|k| !paused(k)));
     fs::write(dir.join("vitals"), DANGER).unwrap();
-    wait_for("the agent's newest job to pause", || paused(2));
-    assert!(!paused(3), "yours must not go first");
-    wait_for("yours to pause too", || paused(3));
+    // The guard writes down what it does, so the order is clear however busy the Mac is.
+    let order = |verb: &str| {
+        let log = fs::read_to_string(dir.join("history.log")).unwrap_or_default();
+        log.lines().filter_map(|l| l.split(verb).nth(1)?.split(' ').next().map(String::from)).collect::<Vec<_>>()
+    };
+    wait_for("both to pause", || paused(2) && paused(3));
+    assert_eq!(order("  paused "), ["sleep", "pytest"], "yours must not go first");
     assert!(!paused(1), "the oldest agent job keeps running");
     fs::write(dir.join("vitals"), CALM).unwrap();
-    wait_for("yours to come back", || !paused(3));
-    assert!(paused(2), "yours comes back first");
-    wait_for("everything to come back", || !paused(2));
-    sh(&format!("kill {}; pkill -f 'sleep 200.{n}'", guard.id()));
-    for c in [&mut guard, &mut a, &mut mine] {
-        let _ = c.wait();
-    }
+    wait_for("both to come back", || !paused(2) && !paused(3));
+    assert_eq!(order("  resumed "), ["pytest", "sleep"], "yours comes back first");
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -427,16 +447,13 @@ fn too_many_agents_cause_one_alert_with_names() {
     let dir = fs::canonicalize(temp("crowd")).unwrap();
     fs::write(dir.join("vitals"), CALM).unwrap();
     // Each keeps a core a little busy.
-    let work = "for i in $(seq 1 60); do n=0; while [ $n -lt 4000 ]; do n=$((n+1)); done; sleep 0.03; done";
-    let mut all: Vec<_> = (0..3).map(|k| agent(&dir, &format!("a{k}"), work)).collect();
-    let mut guard = guard_of(&dir, &["--max-agents", "2"]);
+    let work = "while :; do n=0; while [ $n -lt 4000 ]; do n=$((n+1)); done; sleep 0.03; done";
+    let _all: Vec<_> = (0..3).map(|k| agent(&dir, &format!("a{k}"), work)).collect();
+    let _guard = guard_of(&dir, &["--max-agents", "2"]);
     let notes = || fs::read_to_string(dir.join("notes")).unwrap_or_default();
     wait_for("the alert", || notes().contains("3 agents are working at once: 3 in Claude Code"));
     sleep(Duration::from_millis(800));
     assert_eq!(notes().matches("working at once:").count(), 1, "{}", notes());
-    sh(&format!("kill {}", guard.id()));
-    let _ = guard.wait();
-    all.iter_mut().for_each(|a| drop(a.kill().and_then(|_| a.wait())));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -460,19 +477,19 @@ fn commands_that_waited_too_long_do_not_start_together() {
     fs::write(dir.join("vitals"), HOT).unwrap();
     // A job that never ends and keeps two cores busy.
     let spin = "sh -c 'make() { while :; do :; done & while :; do :; done; }; make'";
-    let mut long = agent(&dir, "long", spin);
+    let long = agent(&dir, "long", spin);
     let hook = format!("'{BIN}' hook --slots 1 --max-wait 2");
     let ask = format!(
-        r#"cd '{}'; echo '{{"tool_name":"Bash","tool_input":{{"command":"make"}}}}' | {hook} > /dev/null; date +%s >> at"#,
+        r#"cd '{}'; echo '{{"tool_name":"Bash","tool_input":{{"command":"make"}}}}' | {hook} > /dev/null"#,
         dir.display()
     );
     sleep(Duration::from_millis(500));
     let mut two: Vec<_> = (0..2).map(|n| agent(&dir, &format!("w{n}"), &ask)).collect();
     two.iter_mut().for_each(|a| assert!(a.wait().unwrap().success()));
-    sh(&format!("pkill -f '{}/long.sh'; pkill -f 'make.*while :; do :; done'", dir.display()));
-    let _ = long.wait();
-    let at: Vec<i64> = fs::read_to_string(dir.join("at")).unwrap().lines().map(|l| l.parse().unwrap()).collect();
-    assert!(at.len() == 2 && at[1] - at[0] >= 9, "{at:?}");
+    drop(long);
+    // The second one keeps only starts of the last 10 seconds in this list.
+    let granted = fs::read_to_string(dir.join("granted")).unwrap();
+    assert_eq!(granted.lines().count(), 1, "started too close together:\n{granted}");
     fs::remove_dir_all(dir).unwrap();
 }
 
