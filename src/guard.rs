@@ -278,7 +278,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             let text = if o.enforce {
                 "ahenobarbus is holding back the newest agent jobs."
             } else {
-                "Run `aheno top` to see what is using it."
+                "Run `aheno` to see what is using it."
             };
             alerts.send(kind, title, text);
         }

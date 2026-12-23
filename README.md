@@ -40,8 +40,8 @@ brew install farilyaz/tap/aheno
 ## Use
 
 ```sh
-aheno              # how your Mac is doing
-aheno top          # the same, live
+aheno              # how your Mac is doing, live
+aheno status       # the same, printed once
 aheno log          # what it held back, and why
 aheno mode strict  # extra careful: one heavy job at a time
 ```

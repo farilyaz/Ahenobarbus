@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `aheno` opens the live dashboard. `aheno status` prints it once, and so does `aheno` in scripts
+- The dashboard uses the background of your terminal, light or dark, instead of its own grey box
+- Only jobs that matter are listed, and only what ahenobarbus itself paused or slowed counts as held back
+
 ## 0.2.0
 
 Tested by hand on one M2 MacBook Air with 8 GB. All automatic tests also pass on an Intel Mac.

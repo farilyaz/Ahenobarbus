@@ -13,7 +13,7 @@ use Hue::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ink {
     pub hue: Hue,
-    /// 0 is as dark as the background, 1 is brightest.
+    /// 0 almost disappears into the background, 1 stands out most.
     pub light: f32,
 }
 
@@ -21,17 +21,21 @@ pub const fn ink(hue: Hue, light: f32) -> Ink {
     Ink { hue, light }
 }
 
-pub const BACKGROUND: u8 = 235;
-
 impl Ink {
-    /// The nearest of the 256 colours that every terminal has.
-    pub fn color(self) -> u8 {
-        let pick = |ramp: &[u8]| ramp[(self.light.clamp(0.0, 1.0) * (ramp.len() - 1) as f32).round() as usize];
-        match self.hue {
-            White => BACKGROUND + (self.light.clamp(0.0, 1.0) * 20.0).round() as u8,
-            Green => pick(&[235, 22, 28, 65, 71, 78, 114]),
-            Amber => pick(&[235, 238, 94, 137, 179, 215, 222]),
-            Red => pick(&[235, 238, 95, 131, 167, 203, 210]),
+    /// The nearest of the 256 colours that every terminal has. `day`: the
+    /// terminal is light, so strong means dark.
+    pub fn color(self, day: bool) -> u8 {
+        let light = self.light.clamp(0.0, 1.0);
+        let pick = |ramp: [u8; 7]| ramp[(light * 6.0).round() as usize];
+        match (self.hue, day) {
+            (White, false) => 235 + (light * 20.0).round() as u8,
+            (Green, false) => pick([235, 22, 28, 65, 71, 78, 114]),
+            (Amber, false) => pick([235, 238, 94, 137, 179, 215, 222]),
+            (Red, false) => pick([235, 238, 95, 131, 167, 203, 210]),
+            (White, true) => 253 - (light * 20.0).round() as u8,
+            (Green, true) => pick([253, 151, 114, 71, 34, 28, 22]),
+            (Amber, true) => pick([253, 223, 179, 172, 136, 130, 94]),
+            (Red, true) => pick([253, 217, 174, 167, 160, 124, 88]),
         }
     }
 }
@@ -75,7 +79,11 @@ pub fn history(past: &[u32], cap: u32) -> Cells {
         let bits = LEFT[dots(x * 2)] | RIGHT[dots(x * 2 + 1)];
         let over = [value(x * 2), value(x * 2 + 1)].iter().any(|v| v.is_some_and(|v| v > cap));
         let light = 0.22 + x as f32 / (WIDE - 1) as f32 * 0.78;
-        cell(char::from_u32(0x2800 + bits).filter(|_| bits > 0).unwrap_or(' '), ink(if over { Red } else { White }, light))
+        match char::from_u32(0x2800 + bits) {
+            Some(ch) if bits > 0 => cell(ch, ink(if over { Red } else { White }, light)),
+            // No reading yet.
+            _ => cell('⣀', ink(White, 0.14)),
+        }
     };
     (0..WIDE).map(one).collect()
 }
@@ -90,8 +98,12 @@ pub fn level(percent: f32, hue: Hue) -> Cells {
     (0..WIDE).map(one).collect()
 }
 
-/// Burns towards the bomb as macOS reports more heat, from 0 to 4.
+/// Burns towards the bomb as macOS reports more heat, from 0 to 4. There is no
+/// bomb while all is well.
 pub fn fuse(heat: u64, width: usize, frame: usize) -> Cells {
+    if heat == 0 {
+        return vec![cell('⠤', ink(White, 0.14)); width];
+    }
     if heat >= 4 {
         let bang = ["*  ·  b o o m  ·  *", "·  *  b o o m  *  ·"][frame / 3 % 2];
         return format!("{bang:^width$}").chars().map(|c| cell(c, ink(Red, if frame % 6 < 3 { 1.0 } else { 0.6 }))).collect();
@@ -101,9 +113,6 @@ pub fn fuse(heat: u64, width: usize, frame: usize) -> Cells {
     let one = |i: usize| {
         if i == width - 1 {
             return cell('●', ink(hue, if heat >= 2 && frame % 6 < 3 { 0.7 } else { 1.0 }));
-        }
-        if heat == 0 {
-            return cell('─', ink(White, 0.3));
         }
         match i as i32 - spark as i32 {
             0 => cell(['✶', '+', '✸', '*'][frame / 2 % 4], ink(hue, 1.0)),
@@ -193,12 +202,12 @@ mod tests {
         let chart = |v: u32| history(&[v; PAST], 75);
         assert!(chart(90)[0].ink.light < chart(90)[WIDE - 1].ink.light);
         assert_eq!([0, 30, 60, 100].map(|v| chart(v)[0].ch), ['⣀', '⣤', '⣶', '⣿']);
-        assert_eq!(history(&[], 75)[0].ch, ' ');
+        let new = history(&[100, 100], 75);
+        assert_eq!((new[0].ch, new[0].ink.light, new[WIDE - 1].ch), ('⣀', 0.14, '⣿'), "missing readings are a faint line");
     }
     #[test]
     fn brighter_ink_is_a_brighter_colour() {
-        assert_eq!(ink(White, 0.0).color(), BACKGROUND);
-        assert_eq!(ink(White, 1.0).color(), 255);
-        assert!(ink(White, 0.5).color() > ink(White, 0.2).color());
+        assert_eq!([0.0, 1.0].map(|l| ink(White, l).color(false)), [235, 255]);
+        assert_eq!([0.0, 1.0].map(|l| ink(White, l).color(true)), [253, 233], "the other way round on a light terminal");
     }
 }

@@ -29,8 +29,8 @@ const HELP: &str = "
   ahenobarbus keeps your Mac responsive while many AI agents run.
 
   LOOK
-    aheno                    how your Mac is doing right now
-    aheno top                the same, live
+    aheno                    how your Mac is doing, live. q closes it
+    aheno status             the same, printed once
     aheno demo               the live view with made-up data
     aheno log                what the guard did, and why
     aheno leftovers          forgotten processes, and services your agents installed
@@ -219,9 +219,11 @@ fn main() {
     let a: Vec<String> = env::args().skip(1).collect();
     let rest = a.get(1..).unwrap_or(&[]);
     match a.first().map(String::as_str) {
-        None | Some("status") => ui::status(),
-        Some(view @ ("top" | "demo")) => {
-            if let Err(e) = ui::top(view == "demo") {
+        // Scripts and agents get one answer, not a screen that never ends.
+        None if !ui::can_be_live() => ui::status(),
+        Some("status") => ui::status(),
+        view @ (None | Some("top" | "demo")) => {
+            if let Err(e) = ui::top(view == Some("demo")) {
                 fail(&e.to_string());
             }
         }

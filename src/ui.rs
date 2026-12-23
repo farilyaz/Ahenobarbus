@@ -1,9 +1,9 @@
-//! What people see: `aheno status` once, or `aheno top` live.
+//! What people see: `aheno` live, or `aheno status` once.
 use crate::{
     agents::{self, App},
     balance,
-    bars::{self, ink, Cells, Hue, Ink, BACKGROUND, PAST, WIDE},
-    guard, jobs, mac,
+    bars::{self, ink, Cells, Hue, Ink, PAST, WIDE},
+    guard, jobs, keeper, mac,
     policy::{self, Health},
     queue,
 };
@@ -22,6 +22,10 @@ use std::{
 pub const CPU_CAP: u32 = 75;
 /// More rows than this are only counted.
 const JOBS: usize = 5;
+/// Jobs below both of these do not matter to your Mac, so they are not shown.
+/// Percent of the whole Mac, and MB.
+const BUSY: f32 = 3.0;
+const BIG: u64 = 300;
 const LABEL: usize = 18;
 const WIDTH: usize = 64;
 /// Where the graphs start, and where the values do.
@@ -35,25 +39,66 @@ const FRAME: Duration = Duration::from_millis(120);
 
 /// Colour that disappears when output is not a terminal, or NO_COLOR is set.
 #[derive(Clone, Copy)]
-pub struct Paint(bool);
+pub struct Paint {
+    color: bool,
+    /// Dark text, for a light terminal.
+    day: bool,
+}
 
 impl Paint {
     pub fn auto() -> Self {
-        Self(io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none())
+        let color = io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
+        Self { color, day: color && light_terminal() }
     }
-    /// One line on our own dark background, so it looks the same in any theme.
+    /// One line. The background stays that of the terminal.
     fn line(self, cells: &Cells) -> String {
-        if !self.0 {
+        if !self.color {
             return cells.iter().map(|c| c.ch).collect::<String>().trim_end().into();
         }
-        let mut out = format!("\x1b[48;5;{BACKGROUND}m");
-        for run in cells.chunk_by(|a, b| a.ink.color() == b.ink.color()) {
+        let color = |c: &bars::Cell| c.ink.color(self.day);
+        let mut out = String::new();
+        for run in cells.chunk_by(|a, b| color(a) == color(b)) {
             let text: String = run.iter().map(|c| c.ch).collect();
-            out += &format!("\x1b[38;5;{}m{text}", run[0].ink.color());
+            out += &format!("\x1b[38;5;{}m{text}", color(&run[0]));
         }
-        // The background goes on to the edge of the window.
-        out + "\x1b[K"
+        out + "\x1b[0m"
     }
+}
+
+/// Asks the terminal for its background colour. Dark if it does not say.
+fn light_terminal() -> bool {
+    let ours = unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) == libc::getpgrp() };
+    let keys = if ours { Keys::open() } else { Keys(None) };
+    if keys.0.is_none() {
+        return false;
+    }
+    // Every terminal answers the second question, so its answer ends the wait.
+    let mut out = io::stdout();
+    if out.write_all(b"\x1b]11;?\x1b\\\x1b[c").and_then(|_| out.flush()).is_err() {
+        return false;
+    }
+    let (start, mut answer) = (Instant::now(), vec![]);
+    while start.elapsed() < Duration::from_millis(600) {
+        answer.extend(keys.read());
+        let text = String::from_utf8_lossy(&answer);
+        if text.split_once("\x1b[?").is_some_and(|(_, end)| end.contains('c')) {
+            return is_light(&text);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+/// `rgb:ffff/ffff/ffff`, with one to four digits for each colour.
+fn is_light(answer: &str) -> bool {
+    let Some((_, rgb)) = answer.split_once("rgb:") else { return false };
+    let part = |s: &str| {
+        let hex: String = s.chars().take_while(char::is_ascii_hexdigit).take(4).collect();
+        let most = 16f32.powi(hex.len() as i32) - 1.0;
+        u32::from_str_radix(&hex, 16).ok().map(|n| n as f32 / most)
+    };
+    let parts: Vec<f32> = rgb.splitn(3, '/').filter_map(part).collect();
+    matches!(parts[..], [r, g, b] if r * 0.3 + g * 0.59 + b * 0.11 > 0.5)
 }
 
 fn hue(h: Health) -> Hue {
@@ -125,7 +170,8 @@ impl Row {
     /// One word or number is enough: how much it uses, or why it does not.
     fn value(&self) -> (String, Ink) {
         match self.state {
-            State::Working if self.cpu < 1.0 => ("idle".into(), DIM),
+            // Listed for its memory, not its CPU.
+            State::Working if self.cpu < BUSY && self.mem >> 20 >= BIG => (format!("{:.1} GB", self.mem as f32 / 1e9), SOFT),
             State::Working => (format!("{:.0}%", self.cpu), SOFT),
             State::Slowed => ("slowed".into(), ink(Hue::Amber, 0.8)),
             State::Paused => ("paused".into(), ink(Hue::Red, 0.95)),
@@ -140,6 +186,8 @@ struct Count {
     running: usize,
     paused: usize,
     waiting: usize,
+    /// Also counted as running.
+    slowed: usize,
     /// Left out of the list. Paused ones do nothing, so they are never in it.
     more: usize,
 }
@@ -151,7 +199,8 @@ fn group(jobs: Vec<Row>, limit: usize) -> (Vec<Row>, Count) {
     let mut rows: Vec<Row> = vec![];
     for j in jobs {
         match j.state {
-            State::Working | State::Slowed => count.running += 1,
+            State::Working => count.running += 1,
+            State::Slowed => (count.running, count.slowed) = (count.running + 1, count.slowed + 1),
             State::Waiting => count.waiting += 1,
             State::Paused => {
                 count.paused += 1;
@@ -210,10 +259,12 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
     };
     let tint = |h: Hue| if h == Hue::White { SOFT } else { ink(h, 0.9) };
     let warm = [Hue::White, Hue::Amber, Hue::Red, Hue::Red, Hue::Red][v.vitals.thermal.min(4) as usize];
-    let past = if v.past.is_empty() { vec![v.cpu as u32] } else { v.past.clone() };
+    // One reading makes no chart, so `aheno status` gets a bar.
+    let high = if over { Hue::Red } else { Hue::White };
+    let cpu = if v.past.is_empty() { bars::level(v.cpu, high) } else { bars::history(&v.past, v.cap) };
     let percent = |p: f32| format!("{p:.0}%");
     parts.push(vec![
-        row("cpu", DIM, bars::history(&past, v.cap), &percent(v.cpu), tint(if over { Hue::Red } else { Hue::White })),
+        row("cpu", DIM, cpu, &percent(v.cpu), tint(high)),
         row("memory", DIM, bars::level(v.used, full), &percent(v.used), tint(full)),
         row("heat", DIM, bars::fuse(v.vitals.thermal, WIDE, frame), heat(v.vitals.thermal), tint(warm)),
     ]);
@@ -231,7 +282,7 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
     let c = v.count;
     let all = [(c.running, "running"), (c.paused, "paused"), (c.waiting, "waiting")];
     let all: Vec<String> = all.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
-    let all = if all.is_empty() { "none".into() } else { all.join(", ") };
+    let all = if all.is_empty() { "nothing heavy".into() } else { all.join(", ") };
     parts.push(vec![Line::default().say(2, "background jobs", DIM).say(GRAPH, &all, DIM)]);
     for r in &v.rows {
         // Same train for every job. Slowed ones move slower, held ones stand still.
@@ -260,7 +311,11 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
 
     let foot = match v.guard {
         "off" => "guard off, turn it on: aheno install".into(),
-        on => format!("guard {on}{}", if v.strict { ", strict" } else { "" }),
+        on => {
+            let strict = if v.strict { ", strict" } else { "" };
+            let calm = if on == "on" && c.slowed + c.paused + c.waiting == 0 { ", nothing held back" } else { "" };
+            format!("guard {on}{strict}{calm}")
+        }
     };
     parts.push(vec![Line::default().say(2, &foot, ink(Hue::White, 0.3))]);
 
@@ -311,15 +366,18 @@ fn look(gap: Duration, services: &HashSet<i32>) -> View {
     thread::sleep(gap);
     let cores: Vec<u32> = cores.iter().zip(mac::core_ticks()).map(|(a, b)| mac::share(*a, b)).collect();
     let table = agents::processes();
+    // Other programs pause and slow things too. Only ours count as held back.
+    let ours: HashSet<mac::Id> = keeper::touched().into_iter().collect();
     let (cpu, nanos) = (mac::cpu_percent(ticks, mac::cpu_ticks()), start.elapsed().as_nanos().max(1) as u64);
     let whole = nanos * cores.len().max(1) as u64;
     let mut found: Vec<Row> = find(&table)
         .into_iter()
+        .filter(|w| ours.contains(&w.id) || table.get(&w.id.pid).is_none_or(|p| !p.stopped))
         .map(|w| {
             let old = before.iter().find(|b| b.id == w.id).map_or(w.cpu_ns, |b| b.cpu_ns);
             let state = match table.get(&w.id.pid) {
                 Some(p) if p.stopped => State::Paused,
-                Some(p) if p.slowed => State::Slowed,
+                Some(p) if p.slowed && ours.contains(&w.id) => State::Slowed,
                 _ => State::Working,
             };
             let cpu = w.cpu_ns.saturating_sub(old) as f32 * 100.0 / whole as f32;
@@ -336,7 +394,7 @@ fn look(gap: Duration, services: &HashSet<i32>) -> View {
             }
         })
         .collect();
-    found.retain(|r| r.cpu >= 1.0 || r.mem >> 20 >= 20 || r.state != State::Working);
+    found.retain(|r| r.cpu >= BUSY || r.mem >> 20 >= BIG || r.state != State::Working);
     found.extend(balance::waiting().into_iter().map(|(id, name)| Row {
         name,
         pid: id.pid,
@@ -366,11 +424,15 @@ fn look(gap: Duration, services: &HashSet<i32>) -> View {
     }
 }
 
+/// A person is watching, in a terminal that can redraw.
+pub fn can_be_live() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal() && env::var("TERM").is_ok_and(|t| t != "dumb")
+}
+
 pub fn status() {
     let view = look(Duration::from_millis(400), &crate::agent_services());
     let p = Paint::auto();
-    let end = if p.0 { "\x1b[0m" } else { "" };
-    draw(&view, 0, usize::MAX).iter().for_each(|l| println!("{}{end}", p.line(l)));
+    draw(&view, 0, usize::MAX).iter().for_each(|l| println!("{}", p.line(l)));
 }
 
 static QUIT: AtomicBool = AtomicBool::new(false);
@@ -394,13 +456,16 @@ impl Keys {
         unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &new) };
         Self(Some(old))
     }
-    fn quit(&self) -> bool {
+    fn read(&self) -> Vec<u8> {
         let mut keys = [0u8; 32];
         let n =
             if self.0.is_some() { unsafe { libc::read(libc::STDIN_FILENO, keys.as_mut_ptr().cast(), keys.len()) } } else { 0 };
+        keys[..n.max(0) as usize].to_vec()
+    }
+    fn quit(&self) -> bool {
         // Escape alone closes too, but arrow keys also start with it.
-        let keys = &keys[..n.max(0) as usize];
-        keys == [27] || keys.iter().any(|k| b"qQ".contains(k))
+        let keys = self.read();
+        keys[..] == [27] || keys.iter().any(|k| b"qQ".contains(k))
     }
 }
 
@@ -599,11 +664,11 @@ mod tests {
                 Row { local: true, ..row("a-really-long-script-name-that-never-ends.py", 99999, State::Slowed) },
                 row("make", 5, State::Waiting),
             ],
-            count: Count { running: 3, paused: 24, waiting: 1, more: 2 },
+            count: Count { running: 3, paused: 24, waiting: 1, slowed: 1, more: 2 },
         }
     }
     fn plain(v: &View, space: usize) -> Vec<String> {
-        draw(v, 0, space).iter().map(|l| Paint(false).line(l)).collect()
+        draw(v, 0, space).iter().map(|l| Paint { color: false, day: false }.line(l)).collect()
     }
 
     #[test]
@@ -630,6 +695,27 @@ mod tests {
         for part in parts {
             assert!(text.contains(part), "missing {part}:\n{text}");
         }
+    }
+    #[test]
+    fn the_terminal_keeps_its_own_background() {
+        for l in draw(&view(), 0, 99) {
+            let line = Paint { color: true, day: false }.line(&l);
+            assert!(!line.contains("[48;") && line.ends_with("\x1b[0m"));
+        }
+    }
+    #[test]
+    fn light_and_dark_terminals_are_told_apart() {
+        assert!(is_light("\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?1;2c"));
+        assert!(is_light("\x1b]11;rgb:fd/f6/e3\x07"));
+        for dark in ["\x1b]11;rgb:0000/1b1b/1f1f\x1b\\\x1b[?62c", "\x1b[?1;2c", "", "rgb:zz/ff"] {
+            assert!(!is_light(dark), "{dark:?}");
+        }
+    }
+    #[test]
+    fn a_calm_mac_says_that_nothing_is_held_back() {
+        let text = plain(&View { rows: vec![], count: Count::default(), strict: false, ..view() }, 99).join("\n");
+        assert!(text.contains("nothing heavy") && text.contains("guard on, nothing held back"), "{text}");
+        assert!(!plain(&view(), 99).join("\n").contains("nothing held back"));
     }
     #[test]
     fn a_short_terminal_keeps_the_jobs() {
@@ -680,7 +766,7 @@ mod tests {
         let (rows, count) = group(jobs.clone(), 8);
         let seen: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.pid, r.count, r.state)).collect();
         assert_eq!(seen, [("b", 7, 1, Working), ("a", 9, 1, Working), ("b", 4, 2, Slowed)], "paused ones are only counted");
-        assert_eq!(count, Count { running: 4, paused: 1, waiting: 0, more: 0 });
+        assert_eq!(count, Count { running: 4, paused: 1, waiting: 0, slowed: 2, more: 0 });
         assert_eq!(rows[2].mem >> 20, 2400);
         assert_eq!(group(jobs, 1).1.more, 2, "hidden jobs are counted");
     }

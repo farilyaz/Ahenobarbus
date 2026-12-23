@@ -101,7 +101,7 @@ If a job started with `aheno run` is paused, the agent sees `aheno: paused to pr
 - Waiting does not use up the command's own time limit, and the agent is told why it waited.
 - After 4 to 5 minutes the command starts anyway, and never at the same moment as another. If the hook ever fails, the command also just runs.
 
-A calm Mac runs one heavy job per 8 GB of memory or per 4 cores, whichever is more. A strained one runs one per 8 GB. While the Mac is calm and has CPU to spare, a job that uses about one core counts as half, and a paused or idle one not at all. Waiting commands show up in `aheno top`.
+A calm Mac runs one heavy job per 8 GB of memory or per 4 cores, whichever is more. A strained one runs one per 8 GB. While the Mac is calm and has CPU to spare, a job that uses about one core counts as half, and a paused or idle one not at all. Waiting commands show up in `aheno`.
 
 Codex asks you to approve the hook once, with `/hooks`. Heavy commands are recognized by name, so an unusual build script is not held back at the start. The guard can still slow or pause it.
 
