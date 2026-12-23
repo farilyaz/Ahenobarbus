@@ -1,0 +1,110 @@
+//! `aheno log`: what the guard and the hook did, or a summary of today.
+use crate::{mac, ui};
+use std::fs;
+
+/// What the lines of one day add up to.
+#[derive(Debug, Default, PartialEq)]
+struct Day {
+    waited: u64,
+    seconds: u64,
+    slowed: u64,
+    paused: u64,
+    refused: u64,
+    /// How often the Mac got into trouble.
+    trouble: u64,
+}
+
+fn add_up<'a>(lines: impl Iterator<Item = &'a str>) -> Day {
+    let mut d = Day::default();
+    for text in lines.filter_map(|l| l.split_once("  ").map(|(_, text)| text)) {
+        // `cargo test waited 12 s, other heavy jobs were already running`
+        let waited = text.split_once(" waited ").and_then(|(_, r)| r.split(' ').next()?.parse::<u64>().ok());
+        if let Some(seconds) = waited {
+            (d.waited, d.seconds) = (d.waited + 1, d.seconds + seconds);
+        } else if text.starts_with("slowed ") || text.starts_with("easing off ") {
+            d.slowed += 1;
+        } else if text.starts_with("paused ") {
+            d.paused += 1;
+        } else if text.starts_with("refused ") || text.starts_with("did not start ") {
+            d.refused += 1;
+        } else if text.contains("% of memory free)") || text.contains("% memory free)") {
+            d.trouble += 1;
+        }
+    }
+    d
+}
+
+fn times(n: u64) -> String {
+    match n {
+        1 => "once".into(),
+        n => format!("{n} times"),
+    }
+}
+
+fn long(seconds: u64) -> String {
+    match seconds {
+        s if s < 120 => format!("{s} seconds"),
+        s if s < 7200 => format!("{} minutes", s / 60),
+        s => format!("{:.1} hours", s as f64 / 3600.0),
+    }
+}
+
+fn sentences(d: &Day) -> Vec<String> {
+    let mut out = vec![];
+    let commands = |n: u64| format!("{n} heavy command{}", if n == 1 { "" } else { "s" });
+    if d.trouble > 0 {
+        out.push(format!("Your Mac ran into trouble {}.", times(d.trouble)));
+    }
+    if d.waited > 0 {
+        out.push(format!("{} waited for room, {} in all.", commands(d.waited), long(d.seconds)));
+    }
+    if d.slowed > 0 {
+        out.push(format!("Jobs were slowed {}.", times(d.slowed)));
+    }
+    if d.paused > 0 {
+        out.push(format!("Jobs were paused {}, and nothing was lost.", times(d.paused)));
+    }
+    if d.refused > 0 {
+        out.push(format!("Something new was turned away {}, for lack of room.", times(d.refused)));
+    }
+    out
+}
+
+pub fn show(today: bool) {
+    let text = fs::read_to_string(crate::home().join("history.log")).unwrap_or_default();
+    if today {
+        let day = mac::clock().chars().take(10).collect::<String>();
+        let old = fs::read_to_string(crate::home().join("history.old")).unwrap_or_default();
+        let all = sentences(&add_up(old.lines().chain(text.lines()).filter(|l| l.starts_with(&day))));
+        println!("{}", if all.is_empty() { "A quiet day so far. Nothing had to be held back.".into() } else { all.join("\n") });
+    } else {
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.is_empty() {
+            println!("Nothing has happened yet.");
+        }
+        lines[lines.len().saturating_sub(30)..].iter().for_each(|l| println!("{l}"));
+    }
+    if ui::guard_mode() == "off" {
+        println!("Protection is off, so nothing is watched. Turn it on with: aheno setup");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_day_adds_up() {
+        let log = "2026-12-24 01:00:00  memory is running out (9% of memory free)
+2026-12-24 01:00:01  paused make (pid 4, 900 MB): memory is running out
+2026-12-24 01:00:09  resumed make (pid 4, 900 MB) after 8s
+2026-12-24 01:01:00  cargo test waited 100 s, other heavy jobs were already running
+2026-12-24 01:02:00  pytest waited 80 s, memory was almost out
+2026-12-24 01:03:00  slowed kaggle (pid 5, 39 MB): memory is getting tight
+2026-12-24 01:04:00  refused one more agent: memory is running out";
+        let d = add_up(log.lines());
+        assert_eq!(d, Day { waited: 2, seconds: 180, slowed: 1, paused: 1, refused: 1, trouble: 1 });
+        assert_eq!(sentences(&d)[1], "2 heavy commands waited for room, 3 minutes in all.");
+        assert!(sentences(&Day::default()).is_empty());
+    }
+}

@@ -3,7 +3,7 @@ use crate::{
     agents::{self, App},
     balance,
     bars::{self, ink, Cells, Hue, Ink, PAST, WIDE},
-    guard, jobs, keeper, mac,
+    guard, jobs, keeper, lists, mac,
     policy::{self, Health},
     queue,
 };
@@ -27,10 +27,14 @@ const JOBS: usize = 5;
 const BUSY: f32 = 3.0;
 const BIG: u64 = 300;
 const LABEL: usize = 18;
+const CLOSE: &str = "press q to close";
 const WIDTH: usize = 64;
-/// Where the graphs start, and where the values do.
+/// Where the graphs start.
 const GRAPH: usize = 22;
-const VALUE: usize = GRAPH + WIDE + 3;
+/// Room for values, such as `10 agents`, and the gap before them.
+const VALUES: usize = 13;
+/// A shorter graph than this says nothing.
+const SHORTEST: usize = 8;
 const BRIGHT: Ink = ink(Hue::White, 0.95);
 const SOFT: Ink = ink(Hue::White, 0.62);
 const DIM: Ink = ink(Hue::White, 0.4);
@@ -126,7 +130,6 @@ impl Line {
     fn at(mut self, column: usize, cells: Cells) -> Self {
         self.0.resize(column, bars::cell(' ', ink(Hue::White, 0.0)));
         self.0.extend(cells);
-        self.0.truncate(WIDTH);
         self
     }
     fn say(self, column: usize, text: &str, i: Ink) -> Self {
@@ -236,17 +239,27 @@ struct View {
     apps: Vec<App>,
     rows: Vec<Row>,
     count: Count,
+    /// Stays open until you close it.
+    live: bool,
 }
 
 pub fn heat(level: u64) -> &'static str {
     ["normal", "warm", "hot", "v. hot", "max"][level.min(4) as usize]
 }
 
-/// Every line is a name, a graph and a value. `space`: how many lines fit.
-fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
+/// Every line is a name, a graph and a value. `space`: how many lines fit, and
+/// how many columns. The numbers matter most, so the graphs give way first.
+fn draw(v: &View, frame: usize, space: (usize, usize)) -> Vec<Cells> {
+    let (space, columns) = (space.0, space.1.min(WIDTH));
+    let wide = columns.saturating_sub(GRAPH + VALUES).min(WIDE);
+    let wide = if wide < SHORTEST { 0 } else { wide };
+    let values = if wide == 0 { GRAPH.min(columns.saturating_sub(VALUES - 3)) } else { GRAPH + wide + 3 };
+    // Names give way too, when even that is not enough.
+    let label = LABEL.min(values.saturating_sub(4)).max(4);
     let now = policy::assess(v.vitals, 0, policy::PAUSE_BELOW);
     let row = |name: &str, i: Ink, graph: Cells, value: &str, j: Ink| {
-        Line::default().say(2, clean(name, LABEL).trim_end(), i).at(GRAPH, graph).say(VALUE, value, j)
+        let line = Line::default().say(2, clean(name, label).trim_end(), i);
+        if wide == 0 { line } else { line.at(GRAPH, graph) }.say(values, value, j)
     };
     let mut parts: Vec<Vec<Line>> = vec![];
     parts.push(vec![Line::default().say(2, "ahenobarbus", BRIGHT).say(GRAPH, now.why, ink(hue(now.health), 0.85))]);
@@ -261,19 +274,25 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
     let warm = [Hue::White, Hue::Amber, Hue::Red, Hue::Red, Hue::Red][v.vitals.thermal.min(4) as usize];
     // One reading makes no chart, so `aheno status` gets a bar.
     let high = if over { Hue::Red } else { Hue::White };
-    let cpu = if v.past.is_empty() { bars::level(v.cpu, high) } else { bars::history(&v.past, v.cap) };
+    let cpu = if v.past.is_empty() { bars::level(v.cpu, high, wide) } else { bars::history(&v.past, v.cap, wide) };
     let percent = |p: f32| format!("{p:.0}%");
     parts.push(vec![
         row("cpu", DIM, cpu, &percent(v.cpu), tint(high)),
-        row("memory", DIM, bars::level(v.used, full), &percent(v.used), tint(full)),
-        row("heat", DIM, bars::fuse(v.vitals.thermal, WIDE, frame), heat(v.vitals.thermal), tint(warm)),
+        row("memory", DIM, bars::level(v.used, full, wide), &percent(v.used), tint(full)),
+        row(
+            "heat",
+            DIM,
+            if wide == 0 { vec![] } else { bars::fuse(v.vitals.thermal, wide, frame) },
+            heat(v.vitals.thermal),
+            tint(warm),
+        ),
     ]);
 
     parts.push(vec![]);
     for a in &v.apps {
         let i = if a.busy > 0 { BRIGHT } else { SOFT };
         let count = format!("{} agent{}", a.agents, if a.agents == 1 { "" } else { "s" });
-        parts[2].push(row(&a.name, i, bars::agents(a.agents, a.busy, frame), &count, DIM));
+        parts[2].push(row(&a.name, i, bars::agents(a.agents, a.busy, frame, wide), &count, DIM));
     }
     if v.apps.is_empty() {
         parts[2].push(Line::default().say(2, "no agents", DIM));
@@ -291,7 +310,7 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
             State::Slowed => frame / 4,
             State::Paused | State::Waiting => 0,
         };
-        let mut cells = bars::train(r.cpu, pace);
+        let mut cells = bars::train(r.cpu, pace, wide);
         let dim = match r.state {
             State::Working | State::Slowed => 1.0,
             State::Paused => 0.45,
@@ -310,14 +329,28 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
     }
 
     let foot = match v.guard {
-        "off" => "guard off, turn it on: aheno install".into(),
+        "off" => "protection is off, turn it on: aheno setup".into(),
         on => {
             let strict = if v.strict { ", strict" } else { "" };
             let calm = if on == "on" && c.slowed + c.paused + c.waiting == 0 { ", nothing held back" } else { "" };
             format!("guard {on}{strict}{calm}")
         }
     };
-    parts.push(vec![Line::default().say(2, &foot, ink(Hue::White, 0.3))]);
+    let quiet = ink(Hue::White, 0.3);
+    let mut foot = vec![Line::default().say(2, &foot, quiet)];
+    if v.live {
+        // On the same line if it fits, and never cut off.
+        let used = foot[0].0.len();
+        if used + CLOSE.len() + 2 <= columns {
+            foot[0].0.extend(bars::text(&format!(", {CLOSE}"), quiet));
+        } else {
+            foot = vec![Line::default().say(2, CLOSE, quiet)];
+            if space > 20 {
+                foot.insert(0, Line::default().say(2, if v.guard == "off" { "off: aheno setup" } else { "guard on" }, quiet));
+            }
+        }
+    }
+    parts.push(foot);
 
     // A short terminal gets no empty lines, so that the jobs still fit.
     let gaps = space > parts.iter().map(|p| p.len() + 1).sum();
@@ -326,7 +359,17 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
         out.extend(gaps.then(Line::default));
         out.extend(part);
     }
-    out.into_iter().map(|l| l.0).collect()
+    // The last line says how to close it, so it stays.
+    if out.len() > space {
+        let foot = out.pop();
+        out.truncate(space.saturating_sub(1));
+        out.extend(foot);
+    }
+    let cut = |mut l: Line| {
+        l.0.truncate(columns);
+        l.0
+    };
+    out.into_iter().map(cut).collect()
 }
 
 pub fn guard_mode() -> &'static str {
@@ -421,6 +464,7 @@ fn look(gap: Duration, services: &HashSet<i32>) -> View {
         apps,
         rows,
         count,
+        live: false,
     }
 }
 
@@ -429,16 +473,61 @@ pub fn can_be_live() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal() && env::var("TERM").is_ok_and(|t| t != "dumb")
 }
 
+/// The same for scripts and menu bars.
+pub fn status_json() {
+    let v = look(Duration::from_millis(400), &crate::agent_services());
+    let now = policy::assess(v.vitals, 0, policy::PAUSE_BELOW);
+    let state = |r: &Row| match r.state {
+        State::Working => "running",
+        State::Slowed => "slowed",
+        State::Paused => "paused",
+        State::Waiting => "waiting",
+    };
+    let jobs: Vec<_> = v
+        .rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({ "name": r.name, "pid": r.pid, "count": r.count, "state": state(r),
+                "cpu_percent": r.cpu.round() as u32, "memory_mb": r.mem >> 20, "yours": r.local })
+        })
+        .collect();
+    let apps: Vec<_> = v
+        .apps
+        .iter()
+        .map(|a| serde_json::json!({ "name": a.name, "agents": a.agents, "working": a.busy, "memory_mb": a.mem >> 20 }))
+        .collect();
+    let out = serde_json::json!({
+        "health": match now.health { Health::Calm => "fine", Health::Strained => "strained", Health::Danger => "danger" },
+        "reason": now.why, "cpu_percent": v.cpu.round() as u32, "memory_used_percent": v.used.round() as u32,
+        "heat": heat(v.vitals.thermal), "guard": v.guard, "mode": if v.strict { "strict" } else { "safe" },
+        "agents": apps, "jobs": jobs,
+        "count": { "running": v.count.running, "slowed": v.count.slowed, "paused": v.count.paused, "waiting": v.count.waiting },
+    });
+    println!("{out}");
+}
+
 pub fn status() {
     let view = look(Duration::from_millis(400), &crate::agent_services());
     let p = Paint::auto();
-    draw(&view, 0, usize::MAX).iter().for_each(|l| println!("{}", p.line(l)));
+    let columns = if p.color { size().1 } else { WIDTH };
+    draw(&view, 0, (usize::MAX, columns)).iter().for_each(|l| println!("{}", p.line(l)));
 }
 
 static QUIT: AtomicBool = AtomicBool::new(false);
 extern "C" fn quit(_: i32) {
     QUIT.store(true, Ordering::Relaxed);
 }
+/// Set after someone else stopped and continued us, as the shell may have
+/// changed the terminal meanwhile.
+static BACK: AtomicBool = AtomicBool::new(false);
+extern "C" fn back(_: i32) {
+    BACK.store(true, Ordering::Relaxed);
+}
+
+/// Uses a separate screen, so your scrollback is untouched afterwards. No wrapping.
+const OPEN_SCREEN: &str = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J";
+const CLOSE_SCREEN: &str = "\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l";
+const CTRL_Z: u8 = 26;
 
 /// Reads single keys while the dashboard is open, and puts the terminal back after.
 struct Keys(Option<libc::termios>);
@@ -449,12 +538,23 @@ impl Keys {
         if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut old) } != 0 {
             return Self(None);
         }
-        let mut new = old;
+        let keys = Self(Some(old));
+        keys.listen();
+        keys
+    }
+    fn listen(&self) {
+        let Some(mut new) = self.0 else { return };
         new.c_lflag &= !(libc::ICANON | libc::ECHO);
         // Never wait for a key.
         (new.c_cc[libc::VMIN], new.c_cc[libc::VTIME]) = (0, 0);
+        // We must put the screen back before we stop, so Ctrl-Z is a key like any other.
+        (new.c_cc[libc::VSUSP], new.c_cc[libc::VDSUSP]) = (libc::_POSIX_VDISABLE, libc::_POSIX_VDISABLE);
         unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &new) };
-        Self(Some(old))
+    }
+    fn restore(&self) {
+        if let Some(old) = &self.0 {
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, old) };
+        }
     }
     fn read(&self) -> Vec<u8> {
         let mut keys = [0u8; 32];
@@ -462,18 +562,16 @@ impl Keys {
             if self.0.is_some() { unsafe { libc::read(libc::STDIN_FILENO, keys.as_mut_ptr().cast(), keys.len()) } } else { 0 };
         keys[..n.max(0) as usize].to_vec()
     }
-    fn quit(&self) -> bool {
+    /// Did these keys ask to close it?
+    fn quit(keys: &[u8]) -> bool {
         // Escape alone closes too, but arrow keys also start with it.
-        let keys = self.read();
         keys[..] == [27] || keys.iter().any(|k| b"qQ".contains(k))
     }
 }
 
 impl Drop for Keys {
     fn drop(&mut self) {
-        if let Some(old) = &self.0 {
-            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, old) };
-        }
+        self.restore();
     }
 }
 
@@ -537,6 +635,7 @@ fn demo(second: usize) -> View {
         },
         rows,
         count,
+        live: false,
     }
 }
 
@@ -547,6 +646,7 @@ pub fn top(pretend: bool) -> io::Result<()> {
     for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         unsafe { libc::signal(s, quit as extern "C" fn(i32) as libc::sighandler_t) };
     }
+    unsafe { libc::signal(libc::SIGCONT, back as extern "C" fn(i32) as libc::sighandler_t) };
     let (send, views) = mpsc::channel();
     // Reading takes a while, so it happens apart from the drawing.
     thread::spawn(move || {
@@ -561,21 +661,33 @@ pub fn top(pretend: bool) -> io::Result<()> {
             gap = 950;
             if at.elapsed() > Duration::from_secs(20) {
                 (services, at) = (crate::agent_services(), Instant::now());
+                lists::refresh();
             }
         }
     });
     let p = Paint::auto();
     let keys = Keys::open();
     let mut out = io::stdout();
-    // Use a separate screen, so your scrollback is untouched afterwards. No wrapping.
-    write!(out, "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J")?;
+    write!(out, "{OPEN_SCREEN}")?;
     let mut shown: Option<View> = None;
     let mut target: Option<View> = None;
     let mut past = vec![];
     let mut frame = 0;
     let result = loop {
-        if QUIT.load(Ordering::Relaxed) || keys.quit() {
+        let typed = keys.read();
+        if QUIT.load(Ordering::Relaxed) || Keys::quit(&typed) {
             break Ok(());
+        }
+        if typed.contains(&CTRL_Z) {
+            keys.restore();
+            let _ = write!(out, "{CLOSE_SCREEN}").and_then(|_| out.flush());
+            // The whole group, as the shell expects. We go on here after `fg`.
+            unsafe { libc::kill(0, libc::SIGTSTP) };
+            BACK.store(true, Ordering::Relaxed);
+        }
+        if BACK.swap(false, Ordering::Relaxed) {
+            keys.listen();
+            let _ = write!(out, "{OPEN_SCREEN}");
         }
         for v in views.try_iter() {
             past.push(v.cpu as u32);
@@ -584,12 +696,7 @@ pub fn top(pretend: bool) -> io::Result<()> {
         }
         if let Some(t) = &target {
             let view = glide(shown.as_ref(), t, &past);
-            let space = rows();
-            let mut lines = draw(&view, frame, space);
-            if let Some(foot) = lines.last_mut() {
-                foot.extend(bars::text(", press q to close", ink(Hue::White, 0.3)));
-            }
-            lines.truncate(space);
+            let lines = draw(&view, frame, size());
             // Clear the rest of each line instead of the screen, so nothing flickers.
             let body = lines.iter().map(|l| p.line(l)).collect::<Vec<_>>().join("\x1b[K\r\n");
             if let Err(e) = write!(out, "\x1b[H{body}\x1b[K\x1b[J").and_then(|_| out.flush()) {
@@ -600,7 +707,7 @@ pub fn top(pretend: bool) -> io::Result<()> {
         }
         thread::sleep(FRAME);
     };
-    let _ = write!(out, "\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l");
+    let _ = write!(out, "{CLOSE_SCREEN}");
     let _ = out.flush();
     result
 }
@@ -610,6 +717,7 @@ fn glide(from: Option<&View>, to: &View, past: &[u32]) -> View {
     let ease = |a: f32, b: f32| if (b - a).abs() < 0.5 { b } else { a + (b - a) * 0.3 };
     let mut v = to.clone();
     v.past = past.to_vec();
+    v.live = true;
     if let Some(old) = from {
         v.cpu = ease(old.cpu, to.cpu);
         v.used = ease(old.used, to.used);
@@ -630,13 +738,14 @@ fn glide(from: Option<&View>, to: &View, past: &[u32]) -> View {
     v
 }
 
-fn rows() -> usize {
+/// Lines and columns of the window.
+fn size() -> (usize, usize) {
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
     let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) } == 0;
     if ok && size.ws_row > 0 {
-        size.ws_row as usize
+        (size.ws_row as usize, if size.ws_col > 0 { size.ws_col as usize } else { 80 })
     } else {
-        24
+        (24, 80)
     }
 }
 
@@ -665,10 +774,11 @@ mod tests {
                 row("make", 5, State::Waiting),
             ],
             count: Count { running: 3, paused: 24, waiting: 1, slowed: 1, more: 2 },
+            live: false,
         }
     }
     fn plain(v: &View, space: usize) -> Vec<String> {
-        draw(v, 0, space).iter().map(|l| Paint { color: false, day: false }.line(l)).collect()
+        draw(v, 0, (space, 80)).iter().map(|l| Paint { color: false, day: false }.line(l)).collect()
     }
 
     #[test]
@@ -698,7 +808,7 @@ mod tests {
     }
     #[test]
     fn the_terminal_keeps_its_own_background() {
-        for l in draw(&view(), 0, 99) {
+        for l in draw(&view(), 0, (99, 80)) {
             let line = Paint { color: true, day: false }.line(&l);
             assert!(!line.contains("[48;") && line.ends_with("\x1b[0m"));
         }
@@ -718,6 +828,18 @@ mod tests {
         assert!(!plain(&view(), 99).join("\n").contains("nothing held back"));
     }
     #[test]
+    fn a_small_window_keeps_the_numbers_and_the_way_out() {
+        let live = View { live: true, ..view() };
+        for (lines, columns) in [(40, 60), (24, 45), (24, 34), (12, 30), (6, 30), (40, 24)] {
+            let text: Vec<String> =
+                draw(&live, 3, (lines, columns)).iter().map(|l| Paint { color: false, day: false }.line(l)).collect();
+            let all = text.join("\n");
+            assert!(text.len() <= lines && text.iter().all(|l| l.chars().count() <= columns), "{lines}x{columns}\n{all}");
+            assert!(all.contains("91%") && all.contains("49%") && all.contains("hot"), "{lines}x{columns}\n{all}");
+            assert!(text.last().unwrap().contains(CLOSE), "{lines}x{columns}\n{all}");
+        }
+    }
+    #[test]
     fn a_short_terminal_keeps_the_jobs() {
         let v = view();
         let lines = plain(&v, 11);
@@ -728,8 +850,8 @@ mod tests {
     fn names_graphs_and_values_line_up() {
         // The title and the heading of the jobs are text all the way.
         let heading = |l: &Cells| ["ah", "ba"].iter().any(|h| l[2..4].iter().map(|c| c.ch).eq(h.chars()));
-        for l in draw(&view(), 7, 99).iter().filter(|l| l.len() > VALUE && !heading(l)) {
-            assert!(l[VALUE - 1].ch == ' ' && l[VALUE].ch != ' ' && l[GRAPH - 1].ch == ' ');
+        for l in draw(&view(), 7, (99, 80)).iter().filter(|l| l.len() > 51 && !heading(l)) {
+            assert!(l[50].ch == ' ' && l[51].ch != ' ' && l[GRAPH - 1].ch == ' ');
         }
     }
     #[test]

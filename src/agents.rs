@@ -64,7 +64,7 @@ pub fn app_name(path: &str) -> Option<&str> {
     path.split('/').find_map(|part| part.strip_suffix(".app")).filter(|a| *a != "Python")
 }
 
-fn nice_name(agent: &str) -> &str {
+pub fn nice_name(agent: &str) -> &str {
     match agent {
         "claude" => "Claude Code",
         "codex" => "Codex",

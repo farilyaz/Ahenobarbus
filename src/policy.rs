@@ -187,6 +187,8 @@ pub struct Job {
     pub slowed_for: Option<Duration>,
     /// Using a lot of CPU, so slowing it would help.
     pub hungry: bool,
+    /// Slowed so much that it almost stands still.
+    pub starved: bool,
     /// Yours, not an agent's: held back last, let go first, and never slowed.
     pub local: bool,
     /// An app you allowed us to pause. Only low memory touches it.
@@ -231,6 +233,10 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     let first = |j: &Job| Some(j.id) == keep && !load && state.cause != Cause::Steady;
     let too_long = |j: &&Job| !hot && j.slowed_for.is_some_and(|d| d >= max_pause || first(j)) && j.paused_for.is_none();
     if let Some(job) = jobs.iter().filter(too_long).min_by_key(|j| j.id.start) {
+        return Action::Restore(job.id);
+    }
+    // Agents give up on a job that looks stuck, also on a hot Mac.
+    if let Some(job) = jobs.iter().find(|j| j.starved && j.slowed_for.is_some() && j.paused_for.is_none()) {
         return Action::Restore(job.id);
     }
     // While memory is only tight, slowing the newest gives older ones time to finish and free some.
@@ -303,6 +309,7 @@ mod tests {
             grace: false,
             slowed_for: None,
             hungry: true,
+            starved: false,
             local: false,
             app: false,
         }
@@ -323,6 +330,15 @@ mod tests {
         v(4, 5, 0)
     }
 
+    #[test]
+    fn a_slowed_job_that_stands_still_gets_full_speed() {
+        let hot = v(1, 80, 2);
+        let stuck = Job { starved: true, ..slowed(2) };
+        assert_eq!(decide(hot, &[slowed(1), stuck.clone()], MAX), Action::Restore(id(2)));
+        assert_ne!(decide(hot, &[slowed(1), slowed(2)], MAX), Action::Restore(id(2)));
+        let held = Job { paused_for: Some(Duration::from_secs(5)), ..stuck };
+        assert_ne!(decide(hot, &[slowed(1), held], MAX), Action::Restore(id(2)));
+    }
     #[test]
     fn only_a_crisis_is_worth_a_notification() {
         let v = |level, free_pct, thermal, disk_mb| Vitals { level, free_pct, swap_used: 8 << 30, thermal, disk_mb };

@@ -1,5 +1,8 @@
 //! Finds the heavy work agents start, and never the agents themselves.
-use crate::mac::{Id, Proc};
+use crate::{
+    lists::{self, List},
+    mac::{Id, Proc},
+};
 use std::collections::{HashMap, HashSet};
 
 pub type Table = HashMap<i32, Proc>;
@@ -54,7 +57,7 @@ fn is(list: &[&str], name: &str) -> bool {
 
 pub fn is_agent(p: &Proc) -> bool {
     // Case matters: "claude" is the agent, "Claude" is the desktop app.
-    is(AGENTS, &p.name)
+    is(AGENTS, &p.name) || lists::has(List::Agents, &p.name)
 }
 
 /// Agents sometimes install permanent background services, labelled like
@@ -203,10 +206,15 @@ fn collect(
             if all.iter().any(|p| p.uid != uid || p.id.pid == me || is_agent(p) || queued(p)) {
                 return None;
             }
+            let name = describe(&t[r], args);
+            // With everything it started.
+            if lists::has(List::Protect, &t[r].name) || lists::has(List::Protect, &name) {
+                return None;
+            }
             Some(Work {
                 id: t[r].id,
                 stopped: t[r].stopped,
-                name: describe(&t[r], args),
+                name,
                 mem: all.iter().map(|p| p.mem).sum(),
                 cpu_ns: all.iter().map(|p| p.cpu_ns).sum(),
                 local,

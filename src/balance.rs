@@ -1,7 +1,9 @@
 //! `aheno hook`: agents run this before every shell command. A heavy command
 //! waits here until there is room, and then starts unchanged.
 use crate::{
-    agents, guard, jobs, mac, mode,
+    agents, guard, jobs,
+    lists::{self, List},
+    mac, mode,
     policy::{self, Cause, Health},
     queue,
 };
@@ -45,6 +47,18 @@ const HEAVY: &[(&str, Option<&[&str]>)] = &[
     ("eslint", None),
     ("playwright", None),
     ("cypress", None),
+    ("bazel", Some(&["build", "test"])),
+    ("deno", Some(&["test", "check", "bench", "compile"])),
+    ("pre-commit", Some(&["run"])),
+    ("just", Some(HEAVY_SCRIPTS)),
+    ("task", Some(HEAVY_SCRIPTS)),
+    ("dotnet", Some(&["build", "test", "publish"])),
+    ("flutter", Some(&["build", "test"])),
+    ("mypy", None),
+    ("pyright", None),
+    ("ruff", Some(&["check"])),
+    ("ctest", None),
+    ("sbt", None),
 ];
 /// Words in script names that mean work: `npm run test:unit`, `python train.py`.
 const HEAVY_SCRIPTS: &[&str] = &["test", "build", "lint", "typecheck", "type-check", "train", "bench"];
@@ -136,6 +150,9 @@ fn heavy_words(words: &[String]) -> Option<String> {
                 .map(|s| s.rsplit('/').next().unwrap_or(s).to_string());
         }
         _ => {}
+    }
+    if lists::has(List::Heavy, program) {
+        return Some(program.into());
     }
     let (_, subs) = HEAVY.iter().find(|(name, _)| *name == program)?;
     match subs {

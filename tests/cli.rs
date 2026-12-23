@@ -324,25 +324,82 @@ fn check_answers_agents() {
     wait_for("the held job to be listed", || held().contains(&want));
 }
 
+/// Like an agent, so without a terminal. `answer` is what the person clicks.
+fn ask_person(dir: &std::path::Path, bin: &std::path::Path, command: &str, answer: &str) -> (Option<i32>, String) {
+    let mut c = Command::new(bin);
+    c.args(command.split(' ')).env("HOME", dir).env("AHENO_HOME", dir).env("AHENO_TEST_ANSWER", answer);
+    let out = c.stdin(Stdio::null()).output().unwrap();
+    (out.status.code(), String::from_utf8(out.stderr).unwrap() + &String::from_utf8(out.stdout).unwrap())
+}
+
 #[test]
 fn only_a_person_can_turn_protection_on() {
     let dir = temp("person");
     fs::create_dir_all(dir.join(".claude")).unwrap();
-    for command in ["setup", "install", "mode safe", "mode strict"] {
-        let out = Command::new(BIN)
-            .args(command.split(' '))
-            .env("HOME", &dir)
-            .env("AHENO_HOME", &dir)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(2));
-        assert!(String::from_utf8(out.stderr)
-            .unwrap()
-            .contains(&format!("a person has to decide this. Ask them to run this in a terminal: aheno {command}")));
+    // A copy, as the one in the build folder never installs itself. Nothing here may
+    // answer yes to setup or install: that would change this Mac.
+    let bin = dir.join("aheno");
+    fs::copy(BIN, &bin).unwrap();
+    let commands = ["setup", "install", "install --watch", "mode safe", "mode strict"];
+    for command in commands {
+        let (code, said) = ask_person(&dir, &bin, command, "");
+        assert_eq!(code, Some(2));
+        assert!(
+            said.contains(&format!("a person has to decide this. Ask them to run this in a terminal: aheno {command}")),
+            "{said}"
+        );
+        let (code, said) = ask_person(&dir, &bin, command, "silence");
+        assert!(code == Some(2) && said.contains("nobody answered"), "{said}");
     }
-    assert!(!dir.join("Library").exists() && !dir.join(".claude/CLAUDE.md").exists(), "nothing may change");
+    assert!(!dir.join("Library").exists() && !dir.join(".claude/settings.json").exists(), "nothing may change");
+    // Yes means yes, and after a no it cannot be asked again right away.
+    assert_eq!(ask_person(&dir, &bin, "mode strict", "yes").0, Some(0));
+    assert_eq!(fs::read_to_string(dir.join("mode")).unwrap().trim(), "strict");
+    assert!(ask_person(&dir, &bin, "mode safe", "no").1.contains("said not now"));
+    let (code, said) = ask_person(&dir, &bin, "mode safe", "yes");
+    assert!(code == Some(2) && said.contains("Do not ask again"), "{said}");
+    assert_eq!(fs::read_to_string(dir.join("mode")).unwrap().trim(), "strict");
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn asking_for_help_never_does_anything() {
+    let dir = temp("help");
+    fs::write(dir.join("mode"), "strict").unwrap();
+    for command in ["uninstall --help", "install -h", "resume --help", "run --help", "mode --help", "notify --help"] {
+        let (code, said) = ask_person(&dir, BIN.as_ref(), command, "");
+        let name = command.split(' ').next().unwrap();
+        assert!(code == Some(0) && said.contains(&format!("aheno {name}")), "{command}: {said}");
+    }
+    for (command, want) in
+        [("stauts", "Did you mean: aheno status"), ("log --yesterday", "unknown option"), ("uninstall now", "takes nothing")]
+    {
+        let (code, said) = ask_person(&dir, BIN.as_ref(), command, "");
+        assert!(code == Some(2) && said.contains(want), "{command}: {said}");
+    }
+    let (code, said) = ask_person(&dir, BIN.as_ref(), "status --json", "");
+    assert!(code == Some(0) && said.starts_with('{') && said.contains(r#""mode":"strict""#), "{said}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_slowed_job_that_stands_still_gets_its_speed_back() {
+    let mut lab = Lab::new("starved", 15);
+    lab.guard(true);
+    lab.set(WARM);
+    wait_for("job to slow", || lab.slowed(2));
+    // It sleeps, so it gets nothing done, and the Mac stays warm.
+    wait_for("full speed", || !lab.slowed(2));
+}
+
+#[test]
+fn jobs_you_protect_are_left_alone() {
+    let mut lab = Lab::new("protect", 14);
+    fs::write(lab.dir.join("protect"), "# mine\nsleep\n").unwrap();
+    lab.guard(true);
+    lab.set(DANGER);
+    sleep(Duration::from_millis(900));
+    assert!(!lab.paused(1) && !lab.paused(2));
 }
 
 /// Ends a program and everything it started, also when a test fails.

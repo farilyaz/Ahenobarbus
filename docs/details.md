@@ -24,7 +24,7 @@ When things get tense it looks four times a second. If memory is running out it 
 
 macOS only says that a Mac is warm once it already is. So ahenobarbus watches the fast cores, which make nearly all of the heat. Short bursts are free. If they stay busy, it eases jobs until they are not.
 
-How much a Mac can take depends on the Mac, so it learns. It starts at 75% of the fast cores. Every time macOS reports heat it allows 20 points less, and 10 less for each half minute that lasts, down to 20%. Every 10 minutes of hard work without heat it allows 5 more, up to 100%, which means no limit. The number is in `~/.aheno/budget`; delete the file to start again.
+How much a Mac can take depends on the Mac, so it learns. It starts at 75% of the fast cores. Every time macOS reports heat it allows 20 points less, and 10 less for each half minute that lasts, down to 20%. Every 10 minutes of hard work without heat it allows 5 more, up to 100%, which means no limit. `aheno mode` shows the number. It is in `~/.aheno/budget`; delete the file to start again.
 
 It cannot promise that your Mac never gets warm: your own apps, charging and a hot room count too, and it leaves your apps alone.
 
@@ -66,9 +66,10 @@ It never touches:
 - your apps, unless you allowed it
 - MCP servers, dev servers and databases it recognizes
 - jobs that another tool has already paused
+- anything you list in `~/.aheno/protect`, one name per line, such as `server.py`, with everything it started
 - the oldest heavy job, so work always moves forward. It is never paused, only moved to the cooler cores while the Mac is hot
 
-Nothing is ever killed. A paused job continues exactly where it stopped. No job is held back for more than 90 seconds at once, unless you change that.
+Nothing is ever killed. A paused job continues exactly where it stopped. No job is held back for more than 90 seconds at once, unless you change that or use strict mode. A slowed job that gets almost nothing done for 15 seconds, because other programs fill the slower cores, goes back to full speed for at least 30.
 
 **If ahenobarbus crashes, your jobs resume.** A small helper process watches the guard. If the guard dies, even from `kill -9`, the helper undoes everything. The tests check this.
 
@@ -78,9 +79,9 @@ Every line is a name, a graph and a value.
 
 - **cpu:** the last 52 readings, one per second. Old ones fade, and whatever is over your cap is red.
 - **memory:** how full it is. It turns amber, then red, as it runs out.
-- **heat:** the fuse burns towards the bomb as macOS reports more heat.
+- **heat:** empty while all is well. Then a fuse burns towards the bomb as macOS reports more heat.
 - **Apps:** one square per agent. Working ones pulse. Codex runs several agents in one program, so ahenobarbus counts its open conversation files. It never reads them.
-- **Jobs:** every job is a train. More CPU makes it longer, slowed ones crawl, waiting ones stand still. The number is its share of the whole Mac. Only the five biggest are listed, and paused ones are only counted.
+- **Jobs:** every job is a train. More CPU makes it longer, slowed ones crawl, waiting ones stand still. The number is its share of the whole Mac. Only the five biggest are listed, and paused ones are only counted. Jobs that use little CPU and memory are left out.
 
 ## Agents
 
@@ -90,7 +91,9 @@ If a job started with `aheno run` is paused, the agent sees `aheno: paused to pr
 
 `aheno setup` can add the rules to the instruction files of Gemini CLI and OpenCode. It always shows you which files it will change. `aheno help agents` prints them.
 
-**You decide what runs in the background.** `aheno setup` and `aheno install` refuse to run without a terminal, which is how agents normally run commands. An agent can recommend them, but you turn them on. This prevents accidents; it is not a security barrier.
+**You decide what runs in the background.** When an agent runs `aheno setup`, `aheno install`, `aheno mode` or `aheno apps allow`, a window on your Mac asks you, and nothing changes until you click yes. Return means "Not now". After a no, agents cannot ask again for 10 minutes. Without a screen, for example over ssh, it refuses. This prevents accidents; it is not a security barrier.
+
+The skill in `skills/mac-freezing` tells agents when to suggest this tool and how to install it. It is also a Claude Code plugin: `/plugin install aheno --marketplace farilyaz/ahenobarbus`.
 
 ## Taking turns
 
@@ -103,7 +106,7 @@ If a job started with `aheno run` is paused, the agent sees `aheno: paused to pr
 
 A calm Mac runs one heavy job per 8 GB of memory or per 4 cores, whichever is more. A strained one runs one per 8 GB. While the Mac is calm and has CPU to spare, a job that uses about one core counts as half, and a paused or idle one not at all. Waiting commands show up in `aheno`.
 
-Codex asks you to approve the hook once, with `/hooks`. Heavy commands are recognized by name, so an unusual build script is not held back at the start. The guard can still slow or pause it.
+Codex asks you to approve the hook once, with `/hooks`. Heavy commands are recognized by name, so an unusual build script is not held back at the start. Add its name to `~/.aheno/heavy`, one per line. The guard can slow or pause it either way. An agent it does not know goes into `~/.aheno/agents`.
 
 Waiting makes the whole batch take longer. `scripts/compare.py` measures both sides with six parallel jobs: on an 8 GB MacBook Air, peak memory fell from 817 to 143 MB, and the batch took 29 s instead of 14 s.
 

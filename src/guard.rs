@@ -4,6 +4,7 @@ use crate::{
     alert::Alerts,
     jobs::{self, Table, Work},
     keeper::Keeper,
+    lists,
     mac::{self, Id},
     mode,
     policy::{self, Action, Budget, Cause, Health, Job, State},
@@ -54,6 +55,11 @@ const FREEZE: Duration = Duration::from_secs(2);
 /// Checks that a crisis has to last before you hear about it. Holding jobs back
 /// often ends it sooner.
 const CRISIS: u32 = 10;
+/// A slowed job that got almost nothing done for this many checks goes back to
+/// full speed for a while. Other programs can fill the slower cores completely.
+const STARVED: u32 = 15;
+/// Percent of one core.
+const ALMOST_NOTHING: u64 = 4;
 
 #[derive(Default)]
 struct Touched {
@@ -67,6 +73,8 @@ struct Slowed {
     members: HashSet<Id>,
     /// Only to stay cool, which happens too often to report each time.
     quiet: bool,
+    /// When we last looked how far it got, and its CPU time then.
+    mark: (Instant, u64),
 }
 
 /// Prints an event and keeps it for `aheno log`.
@@ -92,6 +100,7 @@ fn slow(root: Id, name: &str, quiet: bool, table: &Table, t: &mut Touched, keepe
         since: Instant::now(),
         members: HashSet::new(),
         quiet,
+        mark: (Instant::now(), 0),
     });
     for p in jobs::tree(root.pid, &jobs::children(table)).iter().filter_map(|p| table.get(p)) {
         if !s.members.contains(&p.id) {
@@ -149,6 +158,20 @@ fn resume(held: &Held, keeper: &mut Keeper) -> io::Result<()> {
         mac::signal(*id, libc::SIGCONT);
     }
     held.members.iter().try_for_each(|id| keeper.free(*id))
+}
+
+/// The limit it has learned, for people.
+pub fn learned() -> String {
+    match budget().limit {
+        n if n >= 100.0 => "This Mac stays cool under long loads, so it is not eased early.".into(),
+        n => format!("Long jobs may keep the fast cores {n:.0}% busy before they are eased. It learns this from your Mac."),
+    }
+}
+
+/// Which file a program is right now. An update puts another one in its place.
+fn version_of(program: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(program).ok().map(|m| (m.dev(), m.ino()))
 }
 
 /// What this Mac has shown it can take, kept between restarts.
@@ -242,6 +265,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     // Since when nothing helps, and how much CPU everything had used by then.
     let mut stuck: Option<(Instant, HashMap<Id, u64>)> = None;
     let mut asked_help = false;
+    let program = std::env::current_exe().ok();
+    let started_as = program.as_deref().and_then(version_of);
     let mut freezes: Vec<Instant> = vec![];
     // The same for a crisis.
     let mut crisis: Option<(Instant, HashMap<Id, u64>)> = None;
@@ -268,7 +293,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             now = State { health: Health::Danger, cause: Cause::Memory, why: "the Mac is stalling" };
         }
         if last_health != Some(now.why) {
-            let line = format!("{:?}: {} ({}% memory free)", now.health, now.why, vitals.free_pct);
+            let line = format!("{} ({}% of memory free)", now.why, vitals.free_pct);
             // Only danger is worth keeping in the history.
             if now.health == Health::Danger && now.cause != Cause::Cpu {
                 say(&line)
@@ -339,6 +364,17 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         if o.only.is_none() && services_at.is_none_or(|t| t.elapsed() > GRACE) {
             services = crate::agent_services();
             services_at = Some(Instant::now());
+            lists::refresh();
+            // Updated meanwhile. Undo everything and end; macOS starts the new version.
+            let now = program.as_deref().and_then(version_of);
+            if started_as.is_some()
+                && now.is_some()
+                && now != started_as
+                && std::env::var_os("XPC_SERVICE_NAME").is_some_and(|n| n.to_string_lossy().starts_with(crate::login::LABEL))
+            {
+                say("updated, starting again with the new version");
+                return Err(io::Error::other("updated"));
+            }
         }
         let mut work = jobs::find(&table, o.only, &services, me, uid, &mac::args, &crate::is_queued);
         if o.locals && o.only.is_none() {
@@ -370,6 +406,16 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     grace,
                     slowed_for,
                     hungry,
+                    starved: t.slowed.get_mut(&w.id).is_some_and(|s| {
+                        let (since, before) = s.mark;
+                        // The first look only takes the CPU time.
+                        if before > 0 && since.elapsed() < tick * STARVED {
+                            return false;
+                        }
+                        s.mark = (Instant::now(), w.cpu_ns.max(1));
+                        before > 0
+                            && w.cpu_ns.saturating_sub(before) * 100 / (since.elapsed().as_nanos() as u64).max(1) < ALMOST_NOTHING
+                    }),
                     local: w.local,
                     app: w.local && agents::app_name(&mac::path(w.id.pid)).is_some(),
                 });
@@ -384,7 +430,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             cores = new;
             if budget.see(fast, vitals.thermal) {
                 std::fs::write(crate::home().join("budget"), format!("{}", budget.limit))?;
-                say(&format!("the fast cores may now be {:.0}% busy for long", budget.limit));
+                say(&format!("learned: long jobs may keep the fast cores {:.0}% busy on this Mac", budget.limit));
             }
             if alerts.cpu_over(total_cpu, o.cpu_cap) {
                 let who = busiest.map_or("No agent job stands out.".into(), |(_, name)| format!("Busiest agent job: {name}."));
@@ -411,6 +457,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             grace: false,
             slowed_for: t.slowed.get(id).map(|s| s.since.elapsed()),
             hungry: false,
+            starved: false,
             local: h.local,
             app: false,
         }));

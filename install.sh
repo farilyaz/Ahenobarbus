@@ -50,7 +50,9 @@ main() {
         echo "To only watch: $aheno install --watch. To turn it off: $aheno uninstall"
     else
         # Agents install without a terminal. What runs all the time is for a person to decide.
-        echo "A person can turn protection on with: $aheno install"
+        echo "Protection is not on yet. Run this next: $aheno setup"
+        echo "If an agent runs it, a window on this Mac asks the person for one click."
+        return
     fi
     echo "Let your agents take turns too: $aheno setup"
 }

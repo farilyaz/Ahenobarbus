@@ -1,0 +1,12 @@
+{
+  "name": "ahenobarbus",
+  "description": "A load balancer for AI agents on your Mac",
+  "owner": { "name": "farilyaz" },
+  "plugins": [
+    {
+      "name": "aheno",
+      "source": "./",
+      "description": "Keeps your Mac responsive while many AI agents run"
+    }
+  ]
+}

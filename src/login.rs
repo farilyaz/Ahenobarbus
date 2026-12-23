@@ -1,7 +1,7 @@
 //! Start at login, using a standard macOS LaunchAgent.
 use std::{env, fs, io, path::PathBuf, process::Command};
 
-const LABEL: &str = "io.github.farilyaz.ahenobarbus";
+pub const LABEL: &str = "io.github.farilyaz.ahenobarbus";
 
 fn file() -> PathBuf {
     PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(format!("Library/LaunchAgents/{LABEL}.plist"))

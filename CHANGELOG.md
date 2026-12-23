@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Your agent can set it up for you: when it runs `aheno setup`, a window on your Mac asks for one click, and then everything is on and connected
+- A skill and Claude Code plugin, so agents know what to do when your Mac freezes
+- A slowed job that almost stands still goes back to full speed for a while, so agents do not give up on it
+- Protect your own programs, and add agents and heavy commands, with a name per line in `~/.aheno/protect`, `agents` and `heavy`
+- `aheno log --today` sums up the day, `aheno status --json` is for scripts, and `aheno mode` shows the limit it learned from your Mac
+- More build tools take turns: bazel, deno, just, pre-commit, dotnet, flutter, mypy and others
+- After an update the guard restarts itself with the new version
+- The dashboard fits narrow and short windows, and Ctrl-Z followed by `fg` works
+- `--help` after a command explains it and does nothing else. Before, `aheno uninstall --help` uninstalled
+- Mistyped commands get a suggestion, and options that do not exist are refused
+
 ## 0.2.2
 
 - Almost no notifications: only when your Mac is about to crash, never more than one a day, and it names the app to close. The rest is in `aheno log`

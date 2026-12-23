@@ -4,7 +4,7 @@
 
 **A load balancer for AI agents on your Mac.**
 
-Run many Claude Code and Codex agents at once, without the freezing and overheating.
+Does your Mac freeze or get hot with several Claude Code or Codex agents? This makes them take turns.
 
 [![CI](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml/badge.svg)](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
@@ -33,6 +33,18 @@ That is one 0.3 MB download, and protection is on. Or use Homebrew, then run `ah
 brew install farilyaz/tap/aheno
 ```
 
+### Or let your agent do it
+
+Tell it:
+
+> My Mac freezes when my agents work. Install github.com/farilyaz/ahenobarbus and set it up.
+
+It installs aheno and runs `aheno setup`. Your Mac then asks you for one click, and it watches from then on, also when no agent is looking. In Claude Code you can add the skill for this, so it knows what to do when your Mac struggles:
+
+```
+/plugin install aheno --marketplace farilyaz/ahenobarbus
+```
+
 `aheno setup` connects Claude Code and Codex, so that they take turns by themselves. No account and no admin password, and it never goes online. `aheno uninstall` undoes everything.
 
 ## Use
@@ -40,7 +52,7 @@ brew install farilyaz/tap/aheno
 ```sh
 aheno              # how your Mac is doing, live
 aheno status       # the same, printed once
-aheno log          # what it held back, and why
+aheno log          # what it held back, and why. --today sums it up
 aheno mode strict  # extra careful: one heavy job at a time
 ```
 
@@ -48,6 +60,7 @@ Agents and scripts can ask too:
 
 ```sh
 aheno check        # is there room? go, careful or wait
+aheno status --json
 aheno run <cmd>    # run something heavy when it is its turn
 ```
 

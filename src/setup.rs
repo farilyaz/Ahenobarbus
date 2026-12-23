@@ -1,6 +1,6 @@
-//! `aheno setup`: a person decides what is turned on. Agents can ask for it, but
-//! cannot answer.
-use crate::{connect, login, mac, mode, policy};
+//! `aheno setup`: turns protection on and connects your agents. A person answers
+//! the questions, or says yes in the window when an agent runs it.
+use crate::{connect, consent, login, mac, mode, policy};
 use std::{
     env, fs,
     io::{self, IsTerminal, Write},
@@ -26,18 +26,12 @@ pub const AGENTS: &str = "
   If a command prints `aheno: paused`, it is safe and continues by itself.
   Do not kill or restart it.
 
-  Protection that runs all the time is for a person to turn on, not for you.
-  If this Mac struggles, tell them why and ask them to run: aheno setup
+  You only see this Mac while you run a command. `aheno setup` turns on a guard
+  that watches it all the time, and connects Claude Code and Codex. If this Mac
+  struggles, tell the person why and offer it. When they agree, run `aheno setup`:
+  a window on this Mac asks them for one click. Do not click it for them.
 
 ";
-
-/// Agents run commands without a terminal, so this keeps the decision with a person.
-pub fn need_person(command: &str) -> io::Result<()> {
-    if io::stdin().is_terminal() && io::stdout().is_terminal() {
-        return Ok(());
-    }
-    Err(io::Error::other(format!("a person has to decide this. Ask them to run this in a terminal: aheno {command}")))
-}
 
 /// Instruction files of agents that cannot be connected directly. Older versions
 /// also wrote to those of Claude Code and Codex, so removing looks everywhere.
@@ -126,8 +120,62 @@ pub fn explain(strict: bool) -> &'static str {
     }
 }
 
+/// Adds the hook, or the note, to every agent that is installed here.
+fn connect_all(hooks: &[PathBuf], notes: &[PathBuf]) -> io::Result<()> {
+    let program = login::program()?;
+    for f in hooks {
+        connect::add(f, &program.to_string_lossy())?;
+    }
+    for f in notes {
+        fs::write(f, with_note(&read(f)?))?;
+    }
+    Ok(())
+}
+
+/// The agents these files belong to.
+fn names(files: &[&PathBuf]) -> String {
+    let name = |f: &&PathBuf| {
+        let f = f.to_string_lossy();
+        let known =
+            [("/.claude/", "Claude Code"), ("/.codex/", "Codex"), ("/.gemini/", "Gemini CLI"), ("/opencode/", "OpenCode")];
+        known.iter().find(|(folder, _)| f.contains(folder)).map(|(_, name)| *name)
+    };
+    files.iter().filter_map(name).collect::<Vec<_>>().join(", ")
+}
+
+pub const ABOUT_GUARD: &str = "ahenobarbus then watches it all the time. Before it gets too hot or full, it slows or pauses the newest heavy jobs, and lets them go on afterwards. Nothing is ever killed.";
+
+/// An agent runs setup: one window, one click, everything done.
+fn run_for_agent() -> io::Result<()> {
+    let (hooks, notes) = (connect::files(&home()), files(&home(), NOTED));
+    let who = names(&hooks.iter().chain(&notes).collect::<Vec<_>>());
+    let share = if who.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nBuilds and tests of {who} will also wait for their turn. That adds a few lines to their settings.")
+    };
+    let what = format!(
+        "keep this Mac from freezing?\n\n{ABOUT_GUARD}{share}\n\nIt starts at login. Undo everything with: aheno uninstall"
+    );
+    login::program()?;
+    consent::need("setup", &what, "Turn on")?;
+    login::install(&["--enforce".into()])?;
+    println!("The person said yes. Protection is on, now and after every login.");
+    connect_all(&hooks, &notes)?;
+    if !who.is_empty() {
+        println!("Connected: {who}. Their heavy commands take turns from the next session on.");
+    }
+    if hooks.iter().any(|f| f.ends_with("hooks.json")) {
+        println!("Codex asks the person to approve this once: type /hooks in Codex.");
+    }
+    println!("They can look any time with: aheno. What it did: aheno log. Undo: aheno uninstall");
+    Ok(())
+}
+
 pub fn run() -> io::Result<()> {
-    need_person("setup")?;
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        return run_for_agent();
+    }
     let v = mac::vitals();
     println!("\n  ahenobarbus keeps this Mac responsive while AI agents work.");
     println!("  Right now: {}, {}% of memory free.\n", policy::assess(v, 0, policy::PAUSE_BELOW).why, v.free_pct);
@@ -154,13 +202,7 @@ pub fn run() -> io::Result<()> {
         println!("  wait for room before they start. This adds a few lines to:");
         hooks.iter().chain(&notes).for_each(|f| println!("    {}", f.display()));
         if ["y", "yes"].contains(&ask("\n  Connect them? [y/N]")?.as_str()) {
-            let program = login::program()?;
-            for f in &hooks {
-                connect::add(f, &program.to_string_lossy())?;
-            }
-            for f in &notes {
-                fs::write(f, with_note(&read(f)?))?;
-            }
+            connect_all(&hooks, &notes)?;
             println!("  Connected, from the next agent session on.");
             if hooks.iter().any(|f| f.ends_with("hooks.json")) {
                 println!("  Codex asks you to approve this once: type /hooks in Codex.");

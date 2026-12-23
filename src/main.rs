@@ -7,9 +7,13 @@ mod balance;
 mod bars;
 mod check;
 mod connect;
+mod consent;
 mod guard;
+mod help;
+mod history;
 mod jobs;
 mod keeper;
+mod lists;
 mod login;
 mod mac;
 mod mode;
@@ -24,61 +28,6 @@ use std::{
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-
-const HELP: &str = "
-  ahenobarbus keeps your Mac responsive while many AI agents run.
-
-  LOOK
-    aheno                    how your Mac is doing, live. q closes it
-    aheno status             the same, printed once
-    aheno demo               the live view with made-up data
-    aheno log                what the guard did, and why
-    aheno leftovers          forgotten processes, and services your agents installed
-
-  PROTECT
-    aheno install            turn protection on, now and after every login
-    aheno setup              the same step by step, and connect your agents
-    aheno uninstall          turn it off, and undo the setup
-    aheno guard              run the guard in this window, only watching
-    aheno mode [safe|strict] safe eases jobs before the Mac struggles, strict long before
-    aheno apps               which apps may be paused as a last resort
-
-  FOR AGENTS AND SCRIPTS
-    aheno check [--json]     is there room for heavy work? go, careful or wait
-    aheno run <command>      run a heavy command when it is its turn
-    aheno hook               used by Claude Code and Codex, added by setup
-    aheno help agents        how an agent should use this
-
-  FIX
-    aheno resume             emergency: undo everything the guard did
-    aheno notify             send a test notification
-
-  `aheno help options` lists every setting.
-
-";
-
-const OPTIONS: &str = "
-  aheno install
-    --watch                  only watch and write a log, never act
-    --cpu-cap <percent>      note in the log when CPU stays above this (default: 75)
-    --max-agents <n>         more working at once is too many (default: 1 per 2 GB of memory)
-    --agents-only            never hold back your own builds and scripts
-    --no-notify              no notifications, not even before a crash
-
-  aheno guard
-    --enforce                really slow or pause heavy agent jobs, then undo it
-    --cpu-cap, --max-agents, --agents-only, --no-notify   as above
-    --pause-below <percent>  pause when less memory than this is free (default: 15)
-    --min-mb <n>             a job this big counts as heavy (default: 200)
-    --min-cpu <percent>      so does one using this much of a core (default: 50)
-    --max-pause <seconds>    longest a job is held back at once (default: 90)
-    --only <pid>             watch only what this process started
-
-  aheno run
-    --slots <n>              heavy jobs allowed at once (default: 1 per 8 GB of memory)
-    --max-wait <seconds>     longest wait for memory to recover (default: 60)
-
-";
 
 pub fn home() -> PathBuf {
     env::var_os("AHENO_HOME")
@@ -102,7 +51,7 @@ fn fail(msg: &str) -> ! {
 /// Takes `--name <number>` options from the front; returns what is left.
 fn options<'a>(mut a: &'a [String], known: &[&str], set: &mut dyn FnMut(&str, u64)) -> &'a [String] {
     while let Some(flag) = a.first().filter(|f| f.starts_with("--") && *f != "--") {
-        if ["--enforce", "--watch", "--no-notify", "--json", "--agents-only"].contains(&flag.as_str())
+        if ["--enforce", "--watch", "--no-notify", "--json", "--agents-only", "--today"].contains(&flag.as_str())
             && known.contains(&flag.as_str())
         {
             set(flag, 1);
@@ -139,7 +88,11 @@ fn apps(rest: &[String]) {
                 &["Finder", "Dock", "loginwindow", "SystemUIServer", "Terminal", "iTerm", "Claude", "ChatGPT", "Codex"];
             if verb == "forbid" {
                 allowed.retain(|a| !a.eq_ignore_ascii_case(&name));
-            } else if let Err(e) = setup::need_person("apps allow") {
+            } else if let Err(e) = consent::need(
+                &format!("apps allow {name}"),
+                &format!("may {name} be paused when this Mac runs out of memory? It goes on by itself afterwards."),
+                "Allow",
+            ) {
                 fail(&e.to_string());
             } else if NEVER.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
                 fail(&format!("{name} is never paused, because you need it to fix things"));
@@ -218,10 +171,30 @@ fn leftovers() {
 fn main() {
     let a: Vec<String> = env::args().skip(1).collect();
     let rest = a.get(1..).unwrap_or(&[]);
+    // `aheno uninstall --help` must explain, and never uninstall.
+    if let Some(command) = a.first().filter(|_| matches!(rest.first().map(String::as_str), Some("--help" | "-h"))) {
+        return print!("{}", help::about(command).unwrap_or(help::HELP.into()));
+    }
+    // An option nobody reads looks as if it worked.
+    let alone = ["top", "demo", "leftovers", "setup", "uninstall", "resume", "notify", "version", "--version", "-V"];
+    if let (Some(command), Some(extra)) = (a.first().filter(|c| alone.contains(&c.as_str())), rest.first()) {
+        fail(&format!("{command} takes nothing after it, but got {extra}. Try: aheno help"));
+    }
     match a.first().map(String::as_str) {
         // Scripts and agents get one answer, not a screen that never ends.
         None if !ui::can_be_live() => ui::status(),
-        Some("status") => ui::status(),
+        Some("status") => {
+            let mut json = false;
+            let extra = options(rest, &["--json"], &mut |_, _| json = true);
+            if let Some(extra) = extra.first() {
+                fail(&format!("unexpected {extra}. Try: aheno status, or aheno status --json"));
+            }
+            if json {
+                ui::status_json()
+            } else {
+                ui::status()
+            }
+        }
         view @ (None | Some("top" | "demo")) => {
             if let Err(e) = ui::top(view == Some("demo")) {
                 fail(&e.to_string());
@@ -234,7 +207,13 @@ fn main() {
             let strict = match rest {
                 [] => mode::strict(),
                 [m] if m == "safe" || m == "strict" => {
-                    if let Err(e) = setup::need_person(&format!("mode {m}")).and_then(|_| mode::set(m == "strict")) {
+                    if let Err(e) = consent::need(
+                        &format!("mode {m}"),
+                        &format!("switch to {m} mode?\n\n{}", setup::explain(m == "strict").replace('\n', " ")),
+                        "Switch",
+                    )
+                    .and_then(|_| mode::set(m == "strict"))
+                    {
                         fail(&e.to_string());
                     }
                     m == "strict"
@@ -242,17 +221,18 @@ fn main() {
                 _ => fail("try: aheno mode safe, or aheno mode strict"),
             };
             println!("{}", setup::explain(strict));
+            println!("{}", guard::learned());
             if ui::guard_mode() != "on" {
                 println!("Protection itself is off. Turn it on with: aheno setup");
             }
         }
         Some("log") => {
-            let text = std::fs::read_to_string(home().join("history.log")).unwrap_or_default();
-            let lines: Vec<&str> = text.lines().collect();
-            if lines.is_empty() {
-                println!("Nothing has happened yet.");
+            let mut today = false;
+            let extra = options(rest, &["--today"], &mut |_, _| today = true);
+            if let Some(extra) = extra.first() {
+                fail(&format!("unexpected {extra}. Try: aheno log, or aheno log --today"));
             }
-            lines[lines.len().saturating_sub(30)..].iter().for_each(|l| println!("{l}"));
+            history::show(today);
         }
         Some("check") => {
             let mut json = false;
@@ -265,9 +245,6 @@ fn main() {
             }
         }
         Some("install") => {
-            if let Err(e) = setup::need_person("install") {
-                fail(&e.to_string());
-            }
             let (mut enforce, mut flags) = (true, vec![]);
             options(rest, &["--watch", "--no-notify", "--cpu-cap", "--max-agents", "--agents-only"], &mut |k, n| match k {
                 "--watch" => enforce = false,
@@ -277,6 +254,11 @@ fn main() {
             });
             if enforce {
                 flags.push("--enforce".into());
+            }
+            let command = [&["install".to_string()], rest].concat().join(" ");
+            let what = format!("turn on protection for this Mac?\n\n{}\n\nUndo it with: aheno uninstall", setup::ABOUT_GUARD);
+            if let Err(e) = login::program().and_then(|_| consent::need(&command, &what, "Turn on")) {
+                fail(&e.to_string());
             }
             match login::install(&flags) {
                 Ok(()) if enforce => println!("ahenobarbus is on, and will start at login."),
@@ -357,10 +339,16 @@ fn main() {
             }
         }
         Some("__keeper") => keeper::main(),
-        Some("--version" | "-V") => println!("aheno {}", env!("CARGO_PKG_VERSION")),
+        Some("version" | "--version" | "-V") => println!("aheno {}", env!("CARGO_PKG_VERSION")),
         Some("help") if rest.first().is_some_and(|a| a == "agents") => print!("{}", setup::AGENTS),
-        Some("help") if rest.first().is_some_and(|a| a == "options") => print!("{OPTIONS}"),
-        Some("help" | "--help" | "-h") => print!("{HELP}"),
-        Some(other) => fail(&format!("unknown command {other}. Try: aheno help")),
+        Some("help") if rest.first().is_some_and(|a| a == "options") => print!("{}", help::OPTIONS),
+        Some("help" | "--help" | "-h") => match rest.first() {
+            None => print!("{}", help::HELP),
+            Some(command) => match help::about(command) {
+                Some(text) => print!("{text}"),
+                None => fail(&help::unknown(command)),
+            },
+        },
+        Some(other) => fail(&help::unknown(other)),
     }
 }
