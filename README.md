@@ -28,6 +28,15 @@ When things are calm, everything carries on where it stopped. The oldest agent j
 
 ## Does it work?
 
+We overloaded an 8 GB MacBook Air on purpose: a new agent every 2 seconds, each with a job growing to 400 MB, and all protection at its default settings.
+
+| 14 agents | Longest hang | Least memory free |
+| --- | --- | --- |
+| without | **10.4 s**, then we stopped it | 10% |
+| with | **0.6 s** | 25% |
+
+A hang is how long the Mac took to start a tiny program, normally 7 ms. One run each, with pretend agents, real memory and real heat. Paused jobs waited up to 67 s. `scripts/crash.py` repeats it, at your own risk.
+
 Four real Claude Code agents, each asked to build and test its own copy of this project at the same moment, on an 8 GB MacBook Air with default settings. Two rounds each:
 
 | Four real agents | Compilers at once | Peak build memory | All done in |
@@ -80,7 +89,7 @@ Setup can teach this to Gemini CLI and OpenCode. Turning protection on is always
 
 ## Status
 
-Early, and macOS only. Waiting, slowing, pausing and recovery are tested, even when the guard itself crashes. It lowers the load that leads to a crash; that it prevented a real one is not proven yet. If your Mac often hangs, [try it and tell me what happens](https://github.com/farilyaz/Ahenobarbus/issues).
+Early, and macOS only. Waiting, slowing, pausing and recovery are tested, even when the guard itself crashes. In our overload test it prevented a 10-second hang. We have not driven a Mac all the way to a crash, so that part is not proven. If your Mac often hangs, [try it and tell me what happens](https://github.com/farilyaz/Ahenobarbus/issues).
 
 [How it works, and its limits](docs/details.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 
