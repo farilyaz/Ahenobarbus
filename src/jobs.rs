@@ -94,6 +94,10 @@ fn describe(p: &Proc, args: &dyn Fn(i32) -> Vec<String>) -> String {
             return file.chars().take(40).collect();
         }
     }
+    // What macOS calls `make`.
+    if name == "gnumake" {
+        return "make".into();
+    }
     p.name.clone()
 }
 
@@ -283,6 +287,11 @@ mod tests {
         assert_eq!(found(&[(2, 1, "claude"), (3, 2, "zsh"), (4, 3, "base"), (5, 4, "margins")], ""), [4]);
         assert!(found(&[(2, 1, "claude"), (3, 2, "zsh"), (4, 3, "postgres"), (5, 3, "git")], "").is_empty());
         assert_eq!(found(&[(2, 1, "claude"), (3, 2, "zsh"), (4, 3, "timeout"), (5, 4, "mybench")], ""), [5]);
+    }
+    #[test]
+    fn make_has_the_name_you_typed() {
+        let t = table(&[(4, 1, "gnumake")]);
+        assert_eq!(describe(&t[&4], &|_| vec![]), "make");
     }
     #[test]
     fn names_a_script_instead_of_its_language() {
