@@ -28,7 +28,16 @@ When things are calm, everything carries on where it stopped. The oldest agent j
 
 ## Does it work?
 
-Measured on a hot 8 GB MacBook Air, with real memory and CPU use. To keep the test safe, "out of memory" was set just below what was free:
+Four real Claude Code agents, each asked to build and test its own copy of this project at the same moment, on an 8 GB MacBook Air with default settings. Two rounds each:
+
+| Four real agents | Compilers at once | Peak build memory | All done in |
+| --- | --- | --- | --- |
+| without | 19 and 31 | 1972 and 2723 MB | 28 and 105 s |
+| with | **10 and 16** | **1174 and 1540 MB** | 51 and 51 s |
+
+The Mac was busier with other work at the start of the 105 s round. All builds and tests passed.
+
+And six pretend agents with jobs that keep growing, on the same Mac, with real memory and CPU use. To keep the test safe, "out of memory" was set just below what was free:
 
 | Six agents, each with a growing job | Peak memory | Finished | Time |
 | --- | --- | --- | --- |
