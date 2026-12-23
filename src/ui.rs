@@ -354,6 +354,40 @@ extern "C" fn quit(_: i32) {
     QUIT.store(true, Ordering::Relaxed);
 }
 
+/// Reads single keys while the dashboard is open, and puts the terminal back after.
+struct Keys(Option<libc::termios>);
+
+impl Keys {
+    fn open() -> Self {
+        let mut old: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut old) } != 0 {
+            return Self(None);
+        }
+        let mut new = old;
+        new.c_lflag &= !(libc::ICANON | libc::ECHO);
+        // Never wait for a key.
+        (new.c_cc[libc::VMIN], new.c_cc[libc::VTIME]) = (0, 0);
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &new) };
+        Self(Some(old))
+    }
+    fn quit(&self) -> bool {
+        let mut keys = [0u8; 32];
+        let n =
+            if self.0.is_some() { unsafe { libc::read(libc::STDIN_FILENO, keys.as_mut_ptr().cast(), keys.len()) } } else { 0 };
+        // Escape alone closes too, but arrow keys also start with it.
+        let keys = &keys[..n.max(0) as usize];
+        keys == [27] || keys.iter().any(|k| b"qQ".contains(k))
+    }
+}
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        if let Some(old) = &self.0 {
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, old) };
+        }
+    }
+}
+
 /// A made-up busy half minute, to see what everything looks like.
 fn demo(second: usize) -> View {
     let s = second % 26;
@@ -442,6 +476,7 @@ pub fn top(pretend: bool) -> io::Result<()> {
         }
     });
     let p = Paint::auto();
+    let keys = Keys::open();
     let mut out = io::stdout();
     // Use a separate screen, so your scrollback is untouched afterwards. No wrapping.
     write!(out, "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J")?;
@@ -450,7 +485,7 @@ pub fn top(pretend: bool) -> io::Result<()> {
     let mut past = vec![];
     let mut frame = 0;
     let result = loop {
-        if QUIT.load(Ordering::Relaxed) {
+        if QUIT.load(Ordering::Relaxed) || keys.quit() {
             break Ok(());
         }
         for v in views.try_iter() {
@@ -463,7 +498,7 @@ pub fn top(pretend: bool) -> io::Result<()> {
             let space = rows();
             let mut lines = draw(&view, frame, space);
             if let Some(foot) = lines.last_mut() {
-                foot.extend(bars::text(", ctrl-c to close", ink(Hue::White, 0.3)));
+                foot.extend(bars::text(", press q to close", ink(Hue::White, 0.3)));
             }
             lines.truncate(space);
             // Clear the rest of each line instead of the screen, so nothing flickers.
