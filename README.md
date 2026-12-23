@@ -11,8 +11,6 @@ Run many Claude Code and Codex agents at once, without the freezing and overheat
 
 <img src="assets/demo.gif" width="400" alt="The live dashboard: six agents in three apps share a Mac. As it heats up, new jobs wait and the newest are slowed">
 
-<sub>Example data</sub>
-
 </div>
 
 Every agent starts its own builds, tests and scripts, and none of them knows about the others. ahenobarbus makes them share:
