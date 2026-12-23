@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
 
-- Almost no notifications: only when your Mac is about to crash, at most one a day, and it names the app to close. The rest is in `aheno log`
+- Almost no notifications: only when your Mac is about to crash, never more than one a day, and it names the app to close. The rest is in `aheno log`
 
 ## 0.2.1
 
