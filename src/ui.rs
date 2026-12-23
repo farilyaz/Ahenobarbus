@@ -2,7 +2,7 @@
 use crate::{
     agents::{self, App},
     balance,
-    bars::{self, ink, Cells, Hue, Ink, BACKGROUND, CHART, PAST},
+    bars::{self, ink, Cells, Hue, Ink, BACKGROUND, PAST, WIDE},
     guard, jobs, mac,
     policy::{self, Health},
     queue,
@@ -21,7 +21,10 @@ use std::{
 
 pub const CPU_CAP: u32 = 75;
 const LABEL: usize = 18;
-const WIDTH: usize = 80;
+const WIDTH: usize = 64;
+/// Where the graphs start, and where the values do.
+const GRAPH: usize = 22;
+const VALUE: usize = GRAPH + WIDE + 3;
 const BRIGHT: Ink = ink(Hue::White, 0.95);
 const SOFT: Ink = ink(Hue::White, 0.62);
 const DIM: Ink = ink(Hue::White, 0.4);
@@ -39,20 +42,15 @@ impl Paint {
     /// One line on our own dark background, so it looks the same in any theme.
     fn line(self, cells: &Cells) -> String {
         if !self.0 {
-            let plain = |c: &bars::Cell| match c.lower {
-                Some(_) => '█',
-                None => c.ch,
-            };
-            return cells.iter().map(plain).collect::<String>().trim_end().into();
+            return cells.iter().map(|c| c.ch).collect::<String>().trim_end().into();
         }
         let mut out = format!("\x1b[48;5;{BACKGROUND}m");
-        for run in cells.chunk_by(|a, b| (a.ink.color(), a.lower.map(Ink::color)) == (b.ink.color(), b.lower.map(Ink::color))) {
-            let under = run[0].lower.map_or(BACKGROUND, Ink::color);
+        for run in cells.chunk_by(|a, b| a.ink.color() == b.ink.color()) {
             let text: String = run.iter().map(|c| c.ch).collect();
-            out += &format!("\x1b[38;5;{};48;5;{under}m{text}", run[0].ink.color());
+            out += &format!("\x1b[38;5;{}m{text}", run[0].ink.color());
         }
-        let rest = WIDTH.saturating_sub(cells.len());
-        out + &format!("\x1b[48;5;{BACKGROUND}m{:rest$}", "")
+        // The background goes on to the edge of the window.
+        out + "\x1b[K"
     }
 }
 
@@ -73,15 +71,6 @@ fn clean(name: &str, width: usize) -> String {
     name.chars().take(width - 1).chain(['…']).collect()
 }
 
-fn size(bytes: u64) -> String {
-    let mb = bytes >> 20;
-    if mb < 1000 {
-        format!("{mb} MB")
-    } else {
-        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
-    }
-}
-
 /// Puts pieces next to each other at fixed columns.
 #[derive(Default)]
 struct Line(Cells);
@@ -96,14 +85,9 @@ impl Line {
     fn say(self, column: usize, text: &str, i: Ink) -> Self {
         self.at(column, bars::text(text, i))
     }
-    /// Text that ends before `column`.
-    fn until(self, column: usize, text: &str, i: Ink) -> Self {
-        self.say(column.saturating_sub(text.chars().count()), text, i)
-    }
     fn dimmed(mut self, by: f32) -> Self {
         for c in &mut self.0 {
             c.ink.light *= by;
-            c.lower = c.lower.map(|l| ink(l.hue, l.light * by));
         }
         self
     }
@@ -136,13 +120,14 @@ struct Row {
 }
 
 impl Row {
-    fn state(&self) -> (&'static str, Ink) {
+    /// One word or number is enough: how much it uses, or why it does not.
+    fn value(&self) -> (String, Ink) {
         match self.state {
-            State::Working if self.cpu < 1.0 => ("idle", DIM),
-            State::Working => ("working", BRIGHT),
-            State::Slowed => ("slowed", ink(Hue::Amber, 0.8)),
-            State::Paused => ("paused", ink(Hue::Red, 0.95)),
-            State::Waiting => ("waiting", SOFT),
+            State::Working if self.cpu < 1.0 => ("idle".into(), DIM),
+            State::Working => (format!("{:.0}%", self.cpu), SOFT),
+            State::Slowed => ("slowed".into(), ink(Hue::Amber, 0.8)),
+            State::Paused => ("paused".into(), ink(Hue::Red, 0.95)),
+            State::Waiting => ("waiting".into(), DIM),
         }
     }
 }
@@ -174,10 +159,8 @@ struct View {
     vitals: policy::Vitals,
     cpu: f32,
     used: f32,
-    cores: Vec<u32>,
     past: Vec<u32>,
     cap: u32,
-    ram: u64,
     guard: &'static str,
     strict: bool,
     apps: Vec<App>,
@@ -190,89 +173,42 @@ pub fn heat(level: u64) -> &'static str {
     ["normal", "warm", "hot", "v. hot", "max"][level.min(4) as usize]
 }
 
-/// `space`: how many lines fit. A short terminal gets a smaller header.
+/// Every line is a name, a graph and a value. `space`: how many lines fit.
 fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
     let now = policy::assess(v.vitals, 0, policy::PAUSE_BELOW);
-    let color = hue(now.health);
-    let small = space < 18 + v.apps.len().max(1) + v.rows.len().max(1);
-    let mut out: Vec<Line> = vec![];
-
-    let (agents, busy) = v.apps.iter().fold((0, 0), |(a, b), app| (a + app.agents, b + app.busy));
-    let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
-    let waiting = v.rows.iter().filter(|r| r.state == State::Waiting).map(|r| r.count).sum::<usize>();
-    let running = v.rows.iter().filter(|r| r.state != State::Waiting).map(|r| r.count).sum::<usize>() + v.hidden;
-    let mut facts = format!("{}, {busy} working", count(agents, "agent"));
-    if small {
-        out.push(Line::default().say(2, "ahenobarbus", BRIGHT).say(22, now.why, ink(color, 0.9)));
-    } else {
-        out.push(Line::default());
-        let mut logo = bars::logo(frame).into_iter();
-        let mut row = |text: &str, i: Ink| Line::default().at(2, logo.next().expect("three lines")).say(49, text, i);
-        out.push(row(now.why, ink(color, 0.95)));
-        out.push(row(&facts, SOFT));
-        facts = count(running, "job");
-        if waiting > 0 {
-            facts += &format!(", {waiting} waiting");
-        }
-        out.push(row(&facts, SOFT));
-        out.push(Line::default());
-    }
+    let row = |name: &str, i: Ink, graph: Cells, value: &str, j: Ink| {
+        Line::default().say(2, clean(name, LABEL).trim_end(), i).at(GRAPH, graph).say(VALUE, value, j)
+    };
+    let mut parts: Vec<Vec<Line>> = vec![];
+    parts.push(vec![Line::default().say(2, "ahenobarbus", BRIGHT).say(GRAPH, now.why, ink(hue(now.health), 0.85))]);
 
     let over = v.cpu.round() as u32 > v.cap;
-    let cap = format!("{}cap {}%", if over { "over " } else { "" }, v.cap);
-    out.push(
-        Line::default()
-            .say(2, "cpu", DIM)
-            .until(18 + CHART, &cap, if over { ink(Hue::Red, 0.9) } else { DIM })
-            .say(42, "memory", DIM)
-            .until(58 + CHART, &format!("of {}", size(v.ram)), DIM),
-    );
     let full = match v.vitals.free_pct {
         f if f <= policy::PAUSE_BELOW => Hue::Red,
         f if f < policy::PAUSE_BELOW + 10 => Hue::Amber,
         _ => Hue::White,
     };
-    let past = if v.past.is_empty() { vec![v.cpu as u32; PAST] } else { v.past.clone() };
-    let left = bars::number(v.cpu, if over { Hue::Red } else { Hue::White }).into_iter().zip(bars::history(&past, v.cap));
-    let right = bars::number(v.used, full).into_iter().zip(bars::water(v.used, full, frame));
-    for ((a, chart), (b, tank)) in left.zip(right) {
-        out.push(Line::default().at(2, a).at(18, chart).at(42, b).at(58, tank));
-    }
-    if !small {
-        out.push(Line::default());
-    }
-    let cores = v.cores.iter().filter(|c| **c >= 50).count();
-    let swap = v.vitals.swap_used as f32 * 100.0 / v.ram.max(1) as f32;
-    out.push(
-        Line::default()
-            .say(2, "cores", DIM)
-            .at(9, bars::cores(&v.cores))
-            .until(18 + CHART, &format!("{cores}/{}", v.cores.len()), SOFT)
-            .say(42, "swap", DIM)
-            .at(49, bars::fade(swap, 20))
-            .until(58 + CHART, &size(v.vitals.swap_used), SOFT),
-    );
-    let hot = [SOFT, ink(Hue::Amber, 0.85), ink(Hue::Red, 0.95), ink(Hue::Red, 1.0), ink(Hue::Red, 1.0)];
-    out.push(Line::default().say(2, "heat", DIM).at(9, bars::fuse(v.vitals.thermal, 60, frame)).until(
-        58 + CHART,
-        heat(v.vitals.thermal),
-        hot[v.vitals.thermal.min(4) as usize],
-    ));
+    let tint = |h: Hue| if h == Hue::White { SOFT } else { ink(h, 0.9) };
+    let warm = [Hue::White, Hue::Amber, Hue::Red, Hue::Red, Hue::Red][v.vitals.thermal.min(4) as usize];
+    let past = if v.past.is_empty() { vec![v.cpu as u32] } else { v.past.clone() };
+    let percent = |p: f32| format!("{p:.0}%");
+    parts.push(vec![
+        row("cpu", DIM, bars::history(&past, v.cap), &percent(v.cpu), tint(if over { Hue::Red } else { Hue::White })),
+        row("memory", DIM, bars::level(v.used, full), &percent(v.used), tint(full)),
+        row("heat", DIM, bars::fuse(v.vitals.thermal, WIDE, frame), heat(v.vitals.thermal), tint(warm)),
+    ]);
 
-    // Agents and jobs share their columns, so they can be compared.
-    let row = |name: &str, i: Ink, cells: Cells, cpu: f32| {
-        Line::default().say(2, clean(name, LABEL).trim_end(), i).at(22, cells).until(55, &format!("{cpu:.0}%"), SOFT)
-    };
-    out.push(Line::default());
+    parts.push(vec![]);
     for a in &v.apps {
         let i = if a.busy > 0 { BRIGHT } else { SOFT };
-        let line = row(&a.name, i, bars::agents(a.agents, a.busy, frame), a.cpu).until(64, &size(a.mem), DIM);
-        out.push(line.say(67, &count(a.agents, "agent"), i));
+        let count = format!("{} agent{}", a.agents, if a.agents == 1 { "" } else { "s" });
+        parts[2].push(row(&a.name, i, bars::agents(a.agents, a.busy, frame), &count, DIM));
     }
     if v.apps.is_empty() {
-        out.push(Line::default().say(2, "no agents are running", DIM));
+        parts[2].push(Line::default().say(2, "no agents", DIM));
     }
-    out.push(Line::default());
+
+    parts.push(vec![]);
     for r in &v.rows {
         // Same train for every job. Slowed ones move slower, held ones stand still.
         let pace = match r.state {
@@ -291,28 +227,26 @@ fn draw(v: &View, frame: usize, space: usize) -> Vec<Cells> {
             1 => r.name.clone(),
             n => format!("{} ×{n}", clean(&r.name, LABEL - 4).trim_end()),
         };
-        let mut line = row(&name, if r.state == State::Working { BRIGHT } else { SOFT }, cells, r.cpu);
-        if r.state != State::Waiting {
-            line = line.until(64, &size(r.mem), DIM);
-        }
-        let (state, i) = r.state();
-        line = line.say(67, state, i);
-        if r.local {
-            line = line.say(75, "yours", DIM);
-        }
-        out.push(line.dimmed(r.light));
+        let (value, i) = r.value();
+        parts[3].push(row(&name, if r.state == State::Working { BRIGHT } else { SOFT }, cells, &value, i).dimmed(r.light));
     }
     if v.rows.is_empty() {
-        out.push(Line::default().say(2, "no heavy jobs", DIM));
+        parts[3].push(Line::default().say(2, "no jobs", DIM));
     }
+
     let mut foot = format!("guard {}{}", v.guard, if v.strict { ", strict" } else { "" });
     if v.hidden > 0 {
-        foot = format!("and {} smaller  ·  {foot}", v.hidden);
+        foot = format!("+{} more, {foot}", v.hidden);
     }
-    if !small {
-        out.push(Line::default());
+    parts.push(vec![Line::default().say(2, &foot, ink(Hue::White, 0.3))]);
+
+    // A short terminal gets no empty lines, so that the jobs still fit.
+    let gaps = space > parts.iter().map(|p| p.len() + 1).sum();
+    let mut out = vec![];
+    for part in parts {
+        out.extend(gaps.then(Line::default));
+        out.extend(part);
     }
-    out.push(Line::default().say(2, &foot, DIM));
     out.into_iter().map(|l| l.0).collect()
 }
 
@@ -398,10 +332,8 @@ fn look(gap: Duration, services: &HashSet<i32>, limit: usize) -> View {
         vitals,
         cpu: cpu as f32,
         used: (100 - vitals.free_pct.clamp(0, 100)) as f32,
-        cores,
         past: vec![],
         cap: settings().0,
-        ram: mac::ram(),
         guard: guard_mode(),
         strict: crate::mode::strict(),
         apps,
@@ -461,11 +393,9 @@ fn demo(second: usize) -> View {
         vitals: policy::Vitals { level: 1, free_pct: 100 - used, swap_used: (used as u64) << 24, thermal },
         cpu: cpu as f32,
         used: used as f32,
-        cores: (0..8).map(|i| if i * 100 < cpu * 8 { 90 } else { 5 }).collect(),
         past: vec![],
         cap: CPU_CAP,
-        ram: 8 << 30,
-        guard: "on (demo data)",
+        guard: "on, demo data",
         strict: false,
         apps: {
             let live = |names: &[&str]| rows.iter().filter(|r| names.contains(&r.name.as_str())).collect::<Vec<_>>();
@@ -531,8 +461,10 @@ pub fn top(pretend: bool) -> io::Result<()> {
         if let Some(t) = &target {
             let view = glide(shown.as_ref(), t, &past);
             let space = rows();
-            let mut lines = draw(&view, frame, space.saturating_sub(1));
-            lines.push(Line::default().say(2, "ctrl-c to close", ink(Hue::White, 0.25)).0);
+            let mut lines = draw(&view, frame, space);
+            if let Some(foot) = lines.last_mut() {
+                foot.extend(bars::text(", ctrl-c to close", ink(Hue::White, 0.3)));
+            }
             lines.truncate(space);
             // Clear the rest of each line instead of the screen, so nothing flickers.
             let body = lines.iter().map(|l| p.line(l)).collect::<Vec<_>>().join("\x1b[K\r\n");
@@ -563,11 +495,6 @@ fn glide(from: Option<&View>, to: &View, past: &[u32]) -> View {
                 r.light = (o.light + 0.12).min(1.0);
             } else {
                 r.light = 0.1;
-            }
-        }
-        for a in &mut v.apps {
-            if let Some(o) = old.apps.iter().find(|o| o.name == a.name) {
-                a.cpu = ease(o.cpu, a.cpu);
             }
         }
         // Finished jobs stay for a moment while they fade out.
@@ -604,10 +531,8 @@ mod tests {
             vitals: policy::Vitals { level: 1, free_pct: 51, swap_used: 4 << 30, thermal: 2 },
             cpu: 91.0,
             used: 49.0,
-            cores: vec![90, 90, 10, 90, 90, 90, 90, 10],
             past: vec![40, 91],
             cap: 75,
-            ram: 8 << 30,
             guard: "on",
             strict: true,
             apps: vec![app("Claude app", 3, 1), app("Codex app", 2, 2)],
@@ -623,27 +548,22 @@ mod tests {
     }
 
     #[test]
-    fn plain_output_has_no_codes_and_fits_80_columns() {
+    fn plain_output_has_no_codes_and_fits_a_narrow_window() {
         let lines = plain(&view(), 99);
-        assert!(lines.iter().all(|l| l.chars().count() <= 80 && !l.contains('\x1b')));
+        assert!(lines.iter().all(|l| l.chars().count() <= WIDTH && !l.contains('\x1b')));
         let text = lines.join("\n");
         let parts = [
+            "ahenobarbus",
             "the Mac is overheating",
-            "5 agents, 3 working",
-            "3 jobs, 1 waiting",
-            "over cap 75%",
-            "6/8",
+            "91%",
+            "49%",
             "hot",
             "Claude app",
             "3 agents",
-            "Codex app",
             "2 agents",
-            "22%",
-            "1.2 GB",
-            "slowed  yours",
+            "slowed",
             "waiting",
-            "and 2 smaller",
-            "guard on, strict",
+            "+2 more, guard on, strict",
             "…",
         ];
         for part in parts {
@@ -653,17 +573,14 @@ mod tests {
     #[test]
     fn a_short_terminal_keeps_the_jobs() {
         let v = view();
-        let lines = plain(&v, 20);
-        assert!(lines.len() <= 20 && lines.iter().any(|l| l.contains("waiting")), "{}", lines.join("\n"));
+        let lines = plain(&v, 10);
+        assert!(lines.len() <= 10 && lines.iter().any(|l| l.contains("waiting")), "{}", lines.join("\n"));
         assert!(lines[0].contains("ahenobarbus") && lines[0].contains("overheating"));
     }
     #[test]
-    fn every_coloured_line_fills_the_same_width() {
-        for l in draw(&view(), 7, 99) {
-            let text = Paint(true).line(&l);
-            let shown: String =
-                text.split('\x1b').enumerate().map(|(i, s)| if i == 0 { s } else { &s[s.find('m').unwrap() + 1..] }).collect();
-            assert_eq!(shown.chars().count(), WIDTH);
+    fn names_graphs_and_values_line_up() {
+        for l in draw(&view(), 7, 99).iter().filter(|l| l.len() > VALUE && l[2].ch != 'a') {
+            assert!(l[VALUE - 1].ch == ' ' && l[VALUE].ch != ' ' && l[GRAPH - 1].ch == ' ');
         }
     }
     #[test]

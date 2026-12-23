@@ -52,11 +52,13 @@ Nothing is ever killed. A paused job continues exactly where it stopped. No job 
 
 ## Reading the dashboard
 
-- **Charts:** every dot column is a second. Old readings fade, and whatever is over your cap is red.
-- **Cores:** the harder a core works, the brighter its square.
-- **Heat:** the fuse burns towards the bomb as macOS reports more heat.
+Every line is a name, a graph and a value.
+
+- **cpu:** the last 52 readings, one per second. Old ones fade, and whatever is over your cap is red.
+- **memory:** how full it is. It turns amber, then red, as it runs out.
+- **heat:** the fuse burns towards the bomb as macOS reports more heat.
 - **Apps:** one square per agent. Working ones pulse. Codex runs several agents in one program, so Ahenobarbus counts its open conversation files. It never reads them.
-- **Jobs:** every job is a train. More CPU makes it longer, slowed ones crawl, paused and waiting ones stand still. CPU is a share of the whole Mac.
+- **Jobs:** every job is a train. More CPU makes it longer, slowed ones crawl, paused and waiting ones stand still. The number is its share of the whole Mac.
 
 ## Agents
 
