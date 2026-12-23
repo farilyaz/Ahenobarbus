@@ -11,7 +11,7 @@ Run many Claude Code and Codex agents at once, without the freezing and overheat
 
 <img src="assets/demo.gif" width="400" alt="The live dashboard: six agents in three apps share a Mac. As it heats up, new jobs wait and the newest are slowed">
 
-<sub>`aheno demo`, with made-up data</sub>
+<sub>Example data</sub>
 
 </div>
 
