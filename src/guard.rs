@@ -245,6 +245,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let me = std::process::id() as i32;
     let uid = unsafe { libc::getuid() };
     let mut recent: HashMap<Id, Instant> = HashMap::new();
+    let mut restored: HashMap<Id, Instant> = HashMap::new();
     let mut cpu: HashMap<Id, u64> = HashMap::new();
     let mut swap: VecDeque<(Instant, u64)> = VecDeque::new();
     let mut alerts = Alerts::new(o.notify);
@@ -422,6 +423,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     id: w.id,
                     paused_for: None,
                     grace,
+                    restored: restored.contains_key(&w.id),
                     slowed_for,
                     hungry,
                     starved: t.slowed.get_mut(&w.id).is_some_and(|s| {
@@ -490,6 +492,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             id: *id,
             paused_for: Some(h.since.elapsed()),
             grace: false,
+            restored: false,
             slowed_for: t.slowed.get(id).map(|s| s.since.elapsed()),
             hungry: false,
             starved: false,
@@ -500,6 +503,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             app: false,
         }));
         recent.retain(|_, at| at.elapsed() < GRACE);
+        restored.retain(|_, at| at.elapsed() < GRACE);
 
         // Cooling takes a while, so look at the effect of each step first. A swarm
         // can fill memory within seconds, so there half of the jobs stop at once,
@@ -597,7 +601,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     }
                     // It had its rest. Only one that came back early is left alone for a while.
                     if state.health != Health::Calm {
-                        recent.insert(id, Instant::now());
+                        restored.insert(id, Instant::now());
                     }
                     unslow(id, &s, keeper)?;
                     steps = 0;

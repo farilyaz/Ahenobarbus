@@ -257,8 +257,10 @@ impl Budget {
 pub struct Job {
     pub id: Id,
     pub paused_for: Option<Duration>,
-    /// Recently resumed or restored, so leave it alone for a while.
+    /// Recently resumed, so leave it alone for a while.
     pub grace: bool,
+    /// Recently got its full speed back, so do not slow it again yet. Pausing it is fine.
+    pub restored: bool,
     pub slowed_for: Option<Duration>,
     /// Using a lot of CPU, so slowing it would help.
     pub hungry: bool,
@@ -337,6 +339,7 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
                 j.hungry
                     && !j.local
                     && !j.grace
+                    && !j.restored
                     && j.slowed_for.is_none()
                     && j.paused_for.is_none()
                     && (hot || load || Some(j.id) != keep)
@@ -401,6 +404,7 @@ mod tests {
             id: id(n),
             paused_for: paused.map(Duration::from_secs),
             grace: false,
+            restored: false,
             slowed_for: None,
             hungry: true,
             starved: false,
@@ -438,6 +442,9 @@ mod tests {
         let small = |n| Job { big: false, ..job(n, None) };
         assert_eq!(decide(full(), &[job(1, None), job(2, None), small(3)], MAX), Action::Pause(id(2)));
         assert_eq!(decide(full(), &[job(1, None), small(3)], MAX), Action::Wait);
+        let restored = Job { restored: true, ..job(2, None) };
+        assert_eq!(decide(full(), &[job(1, None), restored.clone()], MAX), Action::Pause(id(2)));
+        assert_eq!(decide(v(1, 80, 1), &[job(1, None), restored], MAX), Action::Wait, "not slowed again yet");
         assert_eq!(decide(full(), &[slowed(1)], MAX), Action::Restore(id(1)), "nobody is there, so it should finish");
         assert_eq!(decide(full(), &[Job { behind: true, ..slowed(1) }], MAX), Action::Wait);
     }
