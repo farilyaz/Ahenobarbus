@@ -394,13 +394,13 @@ fn settings() -> (u32, bool) {
 }
 
 /// Looks twice, `gap` apart, because CPU use only exists over time.
-fn look(gap: Duration, services: &HashSet<i32>) -> View {
+fn look(gap: Duration, services: &jobs::Services) -> View {
     let (uid, me) = (unsafe { libc::getuid() }, std::process::id() as i32);
     let allowed = guard::allowed_apps();
     let may = |p: &mac::Proc| agents::app_name(&mac::path(p.id.pid)).is_some_and(|a| allowed.iter().any(|n| n == a));
     let find = |t: &jobs::Table| {
         let mut all = jobs::find(t, None, services, me, uid, &mac::args, &crate::is_queued);
-        all.extend(jobs::locals(t, &may, me, uid, &mac::args, &crate::is_queued));
+        all.extend(jobs::locals(t, services, &may, me, uid, &mac::args, &crate::is_queued));
         all
     };
     let table = agents::processes();
@@ -475,7 +475,7 @@ pub fn can_be_live() -> bool {
 
 /// The same for scripts and menu bars.
 pub fn status_json() {
-    let v = look(Duration::from_millis(400), &crate::agent_services());
+    let v = look(Duration::from_millis(400), &mac::services());
     let now = policy::assess(v.vitals, 0, policy::PAUSE_BELOW);
     let state = |r: &Row| match r.state {
         State::Working => "running",
@@ -507,7 +507,7 @@ pub fn status_json() {
 }
 
 pub fn status() {
-    let view = look(Duration::from_millis(400), &crate::agent_services());
+    let view = look(Duration::from_millis(400), &mac::services());
     let p = Paint::auto();
     let columns = if p.color { size().1 } else { WIDTH };
     draw(&view, 0, (usize::MAX, columns)).iter().for_each(|l| println!("{}", p.line(l)));
@@ -656,11 +656,11 @@ pub fn top(pretend: bool) -> io::Result<()> {
             }
             thread::sleep(Duration::from_secs(1));
         }
-        let (mut services, mut at, mut gap) = (crate::agent_services(), Instant::now(), 250);
+        let (mut services, mut at, mut gap) = (mac::services(), Instant::now(), 250);
         while send.send(look(Duration::from_millis(gap), &services)).is_ok() {
             gap = 950;
             if at.elapsed() > Duration::from_secs(20) {
-                (services, at) = (crate::agent_services(), Instant::now());
+                (services, at) = (mac::services(), Instant::now());
                 lists::refresh();
             }
         }

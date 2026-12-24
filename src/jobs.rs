@@ -66,6 +66,33 @@ pub fn is_agent_service(label: &str) -> bool {
     !label.starts_with("com.") && !label.starts_with("application.") && label.split(['.', '-', '_']).any(|part| is(AGENTS, part))
 }
 
+/// Python programs that wait for someone to connect.
+const SERVERS: &[&str] = &["server", "jupyter", "uvicorn", "gunicorn", "streamlit", "flask", "runserver"];
+
+/// Started and left behind: no terminal, no agent and no app above it. Agents do this
+/// with long jobs. macOS services (`services`) are looked after by someone else.
+fn is_unattended(p: &Proc, t: &Table, services: &Services, args: &dyn Fn(i32) -> Vec<String>) -> bool {
+    if p.tty || services.contains_key(&p.id.pid) || is(SHELLS, &p.name) || !is_dev_tool(p) || !is_work(p, args) {
+        return false;
+    }
+    let mut up = p.ppid;
+    for _ in 0..64 {
+        if up == 1 {
+            let line = args(p.id.pid).join(" ").to_lowercase();
+            return !SERVERS.iter().any(|s| line.contains(s));
+        }
+        match t.get(&up) {
+            Some(q)
+                if !q.tty && !services.contains_key(&up) && (is(SHELLS, &q.name) || is(LAUNCHERS, &q.name.to_lowercase())) =>
+            {
+                up = q.ppid
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// May this command be slowed or paused? The guard then acts only on those
 /// that really use a lot of CPU or memory.
 fn is_work(p: &Proc, args: &dyn Fn(i32) -> Vec<String>) -> bool {
@@ -135,15 +162,20 @@ pub struct Work {
     pub cpu_ns: u64,
     /// Yours, not an agent's. Only touched as a last resort.
     pub local: bool,
+    /// Nobody waits for it, so a pause may last longer.
+    pub unattended: bool,
 }
 
+/// Process id and label of everything macOS runs as a service.
+pub type Services = HashMap<i32, String>;
+
 /// `only`: watch just this process as if it were an agent.
-/// `services`: background services that agents installed.
+/// `services`: those that agents installed count as their jobs.
 /// `queued`: is this process one of our own `aheno run` wrappers?
 pub fn find(
     t: &Table,
     only: Option<i32>,
-    services: &HashSet<i32>,
+    services: &Services,
     me: i32,
     uid: u32,
     args: &dyn Fn(i32) -> Vec<String>,
@@ -165,7 +197,7 @@ pub fn find(
     }
     if only.is_none() {
         // Treated as if below a shell: still skipped if it is a server.
-        visit.extend(services.iter().map(|pid| (*pid, true, false)));
+        visit.extend(services.iter().filter(|(_, label)| is_agent_service(label)).map(|(pid, _)| (*pid, true, false)));
     }
     let mut seen = HashSet::new();
     while let Some((pid, shell, under_run)) = visit.pop() {
@@ -185,7 +217,16 @@ pub fn find(
             visit.push((*k, shell, queued(p)));
         }
     }
-    collect(t, &roots, false, me, uid, args, queued)
+    let mut nobody = HashSet::new();
+    if only.is_none() {
+        nobody.extend(services.iter().filter(|(_, label)| is_agent_service(label)).map(|(pid, _)| *pid));
+        let left = |p: &&Proc| p.uid == uid && !roots.contains(&p.id.pid) && is_unattended(p, t, services, args);
+        nobody.extend(t.values().filter(left).map(|p| p.id.pid));
+        roots.extend(nobody.iter().copied().filter(|pid| t.get(pid).is_some_and(|p| !services.contains_key(&p.id.pid))));
+    }
+    let mut all = collect(t, &roots, false, me, uid, args, queued);
+    all.iter_mut().for_each(|w| w.unattended = nobody.contains(&w.id.pid));
+    all
 }
 
 fn collect(
@@ -218,6 +259,7 @@ fn collect(
                 mem: all.iter().map(|p| p.mem).sum(),
                 cpu_ns: all.iter().map(|p| p.cpu_ns).sum(),
                 local,
+                unattended: false,
             })
         })
         .collect();
@@ -229,6 +271,7 @@ fn collect(
 /// and apps you said may be paused.
 pub fn locals(
     t: &Table,
+    services: &Services,
     allowed: &dyn Fn(&Proc) -> bool,
     me: i32,
     uid: u32,
@@ -243,7 +286,7 @@ pub fn locals(
         if p.ppid == 1 {
             return allowed(p);
         }
-        if !candidate(p) {
+        if !candidate(p) || is_unattended(p, t, services, args) {
             return false;
         }
         let (mut shell, mut at) = (false, t.get(&p.ppid));
@@ -272,16 +315,47 @@ mod tests {
                 let id = Id { pid: *pid, start: *pid as u64 };
                 (
                     *pid,
-                    Proc { id, ppid: *ppid, uid: 1, name: name.to_string(), stopped: false, slowed: false, mem: 10, cpu_ns: 1 },
+                    Proc {
+                        id,
+                        ppid: *ppid,
+                        uid: 1,
+                        name: name.to_string(),
+                        stopped: false,
+                        slowed: false,
+                        tty: true,
+                        mem: 10,
+                        cpu_ns: 1,
+                    },
                 )
             })
             .collect()
     }
     fn found(rows: &[(i32, i32, &str)], line: &'static str) -> Vec<i32> {
         let args = move |_| line.split(' ').map(String::from).collect();
-        find(&table(rows), None, &HashSet::from([50]), 999, 1, &args, &|p| p.name == "aheno").iter().map(|w| w.id.pid).collect()
+        find(&table(rows), None, &services(), 999, 1, &args, &|p| p.name == "aheno").iter().map(|w| w.id.pid).collect()
     }
 
+    fn services() -> Services {
+        HashMap::from([(50, "local.codex.search".into()), (70, "homebrew.mxcl.thing".into())])
+    }
+
+    #[test]
+    fn finds_jobs_that_were_left_behind() {
+        let look = |rows: &[(i32, i32, &str)], line: &'static str| {
+            let mut t = table(rows);
+            t.values_mut().for_each(|p| p.tty = false);
+            let args = move |_| line.split(' ').map(String::from).collect();
+            find(&t, None, &services(), 999, 1, &args, &|_| false).iter().map(|w| (w.id.pid, w.unattended)).collect::<Vec<_>>()
+        };
+        assert_eq!(look(&[(4, 1, "Python")], "python sweep.py"), [(4, true)], "its agent has ended");
+        assert_eq!(look(&[(3, 1, "zsh"), (4, 3, "Python")], "python sweep.py"), [(4, true)]);
+        assert_eq!(look(&[(50, 1, "Python")], "python search.py"), [(50, true)]);
+        assert_eq!(look(&[(2, 1, "claude"), (3, 2, "zsh"), (4, 3, "cargo")], ""), [(4, false)], "its agent waits for it");
+        assert!(look(&[(4, 1, "Python")], "python -m http.server").is_empty());
+        assert!(look(&[(70, 1, "Python")], "python thing.py").is_empty(), "a service that you installed");
+        assert!(look(&[(2, 1, "MyApp"), (4, 2, "Python")], "python helper.py").is_empty(), "belongs to an app");
+        assert!(found(&[(4, 1, "Python")], "python sweep.py").is_empty(), "in a terminal window it is yours");
+    }
     #[test]
     fn finds_a_build_but_not_its_agent_or_shell() {
         assert_eq!(found(&[(2, 1, "claude"), (3, 2, "zsh"), (4, 3, "cargo"), (5, 4, "rustc")], ""), [4]);

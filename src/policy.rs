@@ -251,6 +251,13 @@ pub struct Job {
     pub starved: bool,
     /// Yours, not an agent's: held back last, let go first, and never slowed.
     pub local: bool,
+    /// No agent or person waits for it, so its breaks may be longer.
+    pub unattended: bool,
+    /// Holds enough memory that pausing it helps when memory runs out.
+    pub big: bool,
+    /// On the slower cores because you are using the Mac. It stays there for as long
+    /// as you do, whatever else is wrong.
+    pub behind: bool,
     /// An app you allowed us to pause. Only low memory touches it.
     pub app: bool,
 }
@@ -271,13 +278,16 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     let oldest = jobs.iter().filter(|j| j.paused_for.is_none()).min_by_key(|j| (j.local, j.id.start));
     // Yours come back first.
     let next_back = jobs.iter().filter(|j| j.paused_for.is_some()).min_by_key(|j| (!j.local, j.id.start));
+    // Agents give up on a command after a while. Without one waiting, long turns are
+    // better: every change of turns moves gigabytes between memory and disk.
+    let longest = |j: &Job| if j.unattended { max_pause * 5 } else { max_pause };
     let calm = state.health == Health::Calm;
     let danger = state.health == Health::Danger;
     if let Some(job) = next_back {
         if calm || oldest.is_none() {
             return Action::Resume(job.id);
         }
-        if let Some(late) = jobs.iter().find(|j| j.paused_for.is_some_and(|d| d >= max_pause)) {
+        if let Some(late) = jobs.iter().find(|j| j.paused_for.is_some_and(|d| d >= longest(j))) {
             return Action::Resume(late.id);
         }
     }
@@ -293,8 +303,9 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     // The slower cores are where jobs belong while you use the Mac, for as long as you do.
     let behind = matches!(state.cause, Cause::Share | Cause::Behind);
     let first = |j: &Job| Some(j.id) == keep && !load && state.cause != Cause::Steady;
-    let too_long =
-        |j: &&Job| !hot && !behind && j.slowed_for.is_some_and(|d| d >= max_pause || first(j)) && j.paused_for.is_none();
+    let too_long = |j: &&Job| {
+        !hot && !behind && !j.behind && j.slowed_for.is_some_and(|d| d >= max_pause || first(j)) && j.paused_for.is_none()
+    };
     if let Some(job) = jobs.iter().filter(too_long).min_by_key(|j| j.id.start) {
         return Action::Restore(job.id);
     }
@@ -322,7 +333,11 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     }
     if danger {
         // Pausing something idle would not cool anything.
-        let helps = |j: &Job| state.cause != Cause::Heat || ((j.hungry || j.slowed_for.is_some()) && !j.local);
+        let helps = |j: &Job| match state.cause {
+            Cause::Heat => (j.hungry || j.slowed_for.is_some()) && !j.local,
+            Cause::Memory => j.big,
+            _ => true,
+        };
         let newest = jobs
             .iter()
             .filter(|j| helps(j))
@@ -375,6 +390,9 @@ mod tests {
             hungry: true,
             starved: false,
             local: false,
+            unattended: false,
+            big: true,
+            behind: false,
             app: false,
         }
     }
@@ -392,6 +410,21 @@ mod tests {
     }
     fn full() -> State {
         v(4, 5, 0)
+    }
+    #[test]
+    fn a_job_that_nobody_waits_for_gets_longer_breaks() {
+        let held = |n, unattended| Job { unattended, ..job(n, Some(100)) };
+        assert_eq!(decide(full(), &[job(1, None), held(2, false)], MAX), Action::Resume(id(2)));
+        assert_eq!(decide(full(), &[job(1, None), held(2, true)], MAX), Action::Wait);
+        assert_eq!(decide(full(), &[held(2, true)], MAX), Action::Resume(id(2)), "one always goes on");
+    }
+    #[test]
+    fn low_memory_pauses_only_what_frees_some_and_keeps_your_apps_first() {
+        let small = |n| Job { big: false, ..job(n, None) };
+        assert_eq!(decide(full(), &[job(1, None), job(2, None), small(3)], MAX), Action::Pause(id(2)));
+        assert_eq!(decide(full(), &[job(1, None), small(3)], MAX), Action::Wait);
+        assert_eq!(decide(full(), &[slowed(1)], MAX), Action::Restore(id(1)), "nobody is there, so it should finish");
+        assert_eq!(decide(full(), &[Job { behind: true, ..slowed(1) }], MAX), Action::Wait);
     }
     #[test]
     fn what_you_use_goes_first() {

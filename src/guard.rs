@@ -39,6 +39,7 @@ pub struct Options {
 struct Held {
     name: String,
     local: bool,
+    unattended: bool,
     members: Vec<Id>,
     since: Instant,
 }
@@ -259,7 +260,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut settled_at = Instant::now();
     let mut last_look = Instant::now();
     let mut quiet_until = Instant::now();
-    let mut services: HashSet<i32> = HashSet::new();
+    let mut services = jobs::Services::new();
     let mut services_at: Option<Instant> = None;
     let mut agent_cpu: HashMap<Id, u64> = HashMap::new();
     let mut agents_at = Instant::now();
@@ -373,7 +374,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         let elapsed = last_look.elapsed().as_nanos().max(1) as u64;
         last_look = Instant::now();
         if o.only.is_none() && services_at.is_none_or(|t| t.elapsed() > GRACE) {
-            services = crate::agent_services();
+            services = mac::services();
             services_at = Some(Instant::now());
             lists::refresh();
             // Updated meanwhile. Undo everything and end; macOS starts the new version.
@@ -391,7 +392,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         if o.locals && o.only.is_none() {
             let allowed = allowed_apps();
             let may = |p: &mac::Proc| agents::app_name(&mac::path(p.id.pid)).is_some_and(|a| allowed.iter().any(|n| n == a));
-            work.extend(jobs::locals(&table, &may, me, uid, &mac::args, &crate::is_queued));
+            work.extend(jobs::locals(&table, &services, &may, me, uid, &mac::args, &crate::is_queued));
         }
         let mut busiest: Option<(u64, &str)> = None;
         let mut now_cpu = HashMap::new();
@@ -428,6 +429,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                             && w.cpu_ns.saturating_sub(before) * 100 / (since.elapsed().as_nanos() as u64).max(1) < ALMOST_NOTHING
                     }),
                     local: w.local,
+                    unattended: w.unattended,
+                    big: w.mem >> 20 >= o.min_mb,
+                    behind: share.is_some() && !strict,
                     app: w.local && agents::app_name(&mac::path(w.id.pid)).is_some(),
                 });
             }
@@ -475,6 +479,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             hungry: false,
             starved: false,
             local: h.local,
+            unattended: h.unattended,
+            big: true,
+            behind: share.is_some() && !strict,
             app: false,
         }));
         recent.retain(|_, at| at.elapsed() < GRACE);
@@ -499,7 +506,15 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 let w = work.iter().find(|w| w.id == id).expect("came from this list");
                 (w, format!("{} (pid {}, {} MB)", w.name, id.pid, w.mem >> 20))
             };
-            let action = if strict { policy::decide_strict(state, &list) } else { policy::decide(state, &list, o.max_pause) };
+            // Your apps come first whatever else is wrong, and most of all then.
+            let over = share.filter(|s| s.cause == Cause::Share && !strict && now.cause != Cause::Heat);
+            let make_room =
+                over.map(|s| (s, policy::decide(s, &list, o.max_pause))).filter(|(_, a)| matches!(a, Action::Slow(_)));
+            let (state, action) = match make_room {
+                Some(found) => found,
+                None if strict => (state, policy::decide_strict(state, &list)),
+                None => (state, policy::decide(state, &list, o.max_pause)),
+            };
             let at_once = matches!(action, Action::Slow(_)) && (strict || matches!(state.cause, Cause::Heat | Cause::Share));
             if moved && !at_once && !strict {
                 quiet_until = Instant::now() + tick * 3;
@@ -578,7 +593,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                         continue;
                     }
                     say(&format!("paused {name}: {}", state.why));
-                    t.held.insert(id, Held { name, local: w.local, members, since: Instant::now() });
+                    t.held.insert(id, Held { name, local: w.local, unattended: w.unattended, members, since: Instant::now() });
                 }
                 Action::Resume(id) => {
                     let h = t.held.remove(&id).expect("came from this list");
@@ -613,7 +628,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 Action::Wait => (stuck, asked_help, steps) = (None, false, 0),
             }
         }
-        let tense = strict || state.health != Health::Calm || cpu_now > o.cpu_cap || growth >= 64 << 20;
+        // Look closer only when seconds matter, as looking costs something too.
+        let filling = now.health == Health::Danger && now.cause == Cause::Memory && worse.is_none();
+        let tense = strict || filling || growth >= 64 << 20;
         let pace = if tense { tick.min(TENSE) } else { tick };
         let asleep = Instant::now();
         thread::sleep(pace);

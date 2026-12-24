@@ -41,6 +41,8 @@ pub struct Proc {
     pub stopped: bool,
     /// Slowed from outside, by us or a tool like us. `taskpolicy -b` is different.
     pub slowed: bool,
+    /// Belongs to a terminal window, so a person may be looking at it.
+    pub tty: bool,
     /// Physical footprint in bytes, the number Activity Monitor shows.
     pub mem: u64,
     /// Total CPU time used so far, in nanoseconds.
@@ -299,6 +301,7 @@ pub fn processes() -> HashMap<i32, Proc> {
                 name,
                 stopped: b.pbi_status == libc::SSTOP,
                 slowed: b.pbi_flags & SLOWED_FLAG != 0,
+                tty: b.e_tdev != u32::MAX && b.e_tdev != 0,
                 mem,
                 cpu_ns,
             },

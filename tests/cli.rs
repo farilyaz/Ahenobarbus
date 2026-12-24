@@ -208,6 +208,10 @@ fn jobs_make_room_while_you_use_the_mac() {
     lab.set("1 80 0 0 60 99999 10 0 1");
     sleep(Duration::from_millis(300));
     assert!(lab.slowed(2) && !lab.paused(1) && !lab.paused(2), "they stay there while you do");
+    // Low memory pauses the newest, but does not bring the others back.
+    lab.set("4 5 0 0 60 99999 100 0 1");
+    wait_for("the newest to pause too", || lab.paused(2));
+    assert!(lab.slowed(1) && !lab.paused(1));
     lab.set("1 80 0 0 60 99999 10 0 300");
     wait_for("full speed once you left", || !lab.slowed(1) && !lab.slowed(2));
 }

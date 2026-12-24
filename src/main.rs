@@ -23,7 +23,6 @@ mod setup;
 mod ui;
 
 use std::{
-    collections::HashSet,
     env,
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -37,10 +36,6 @@ pub fn home() -> PathBuf {
 
 pub fn is_queued(p: &mac::Proc) -> bool {
     p.name == "aheno" && mac::args(p.id.pid).get(1).is_some_and(|a| a == "run")
-}
-
-pub fn agent_services() -> HashSet<i32> {
-    mac::services().into_iter().filter(|(_, label)| jobs::is_agent_service(label)).map(|(pid, _)| pid).collect()
 }
 
 fn fail(msg: &str) -> ! {
