@@ -5,7 +5,10 @@
   "plugins": [
     {
       "name": "aheno",
-      "source": "./plugin",
+      "source": "./",
+      "strict": false,
+      "version": "0.3.0",
+      "skills": ["./skills/mac-freezing"],
       "description": "Keeps your Mac responsive while many AI agents run"
     }
   ]

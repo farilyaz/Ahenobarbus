@@ -10,7 +10,7 @@ git fetch -q origin main
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || stop "push main first"
 [ -z "$(git ls-remote --tags origin "v$version")" ] || stop "v$version is already published"
 [ "$(sed -n 's/^## //p' CHANGELOG.md | head -1)" = "$version" ] || stop "CHANGELOG.md does not start with $version"
-grep -q "\"version\": \"$version\"" plugin/.claude-plugin/plugin.json || stop "plugin/.claude-plugin/plugin.json has another version"
+grep -q "\"version\": \"$version\"" .claude-plugin/marketplace.json || stop ".claude-plugin/marketplace.json has another version"
 cargo test --locked
 scripts/package.sh
 

@@ -1,7 +1,7 @@
 {
   "name": "aheno",
-  "description": "Keeps your Mac responsive while many AI agents run. Teaches Claude to install aheno when your Mac freezes or gets hot, once you agree.",
-  "version": "0.3.0",
+  "description": "Finds out why your Mac freezes, fills up or gets hot while AI agents, builds or tests run, and has Claude run heavy commands more gently. Installs nothing.",
+  "version": "0.3.1",
   "author": { "name": "farilyaz", "url": "https://github.com/farilyaz" },
   "homepage": "https://aheno.xyz",
   "repository": "https://github.com/farilyaz/ahenobarbus",

@@ -1,33 +1,31 @@
-# aheno for Claude
+# Aheno for Claude
 
-Helps Claude fix a Mac that freezes, runs out of memory or gets hot while several AI agents, builds or tests run.
+Helps Claude find out why your Mac freezes, runs out of memory or gets hot while AI agents, builds or tests run, and work more gently.
 
 ## What it does
 
-The plugin is one skill, written in plain text. It has no code, hooks or servers of its own. When your Mac struggles, Claude:
+The plugin is one skill, written in plain text. It has no code, hooks or servers, and it installs nothing. Claude uses only tools that come with macOS:
 
-1. Looks for the cause: how much memory is free, and which programs are the biggest. If one program is the problem, it tells you to close that one.
-2. Offers to install `aheno`, a small open source command-line tool, with Homebrew. It asks first, unless you already asked for it.
-3. Runs `aheno setup`. A window opens on your Mac, and only you can answer it. If you say yes, protection starts now and at every login, and Claude Code and Codex take turns with heavy commands.
+1. **Finds the cause.** It checks free memory, swap, heat and the biggest programs, and tells you what it found.
+2. **Does less at once.** It runs one heavy command at a time, with fewer workers when memory is tight.
+3. **Takes turns.** Agents that use the same lock file wait for each other's builds and tests.
+4. **Stays out of your way.** Long work can run with low priority, so your apps stay quick.
 
-`aheno` slows or pauses heavy jobs and never kills them. Jobs that are held back take longer. It is young, and is not proven to prevent every crash.
-
-## Install
-
-```
-/plugin install aheno --marketplace farilyaz/ahenobarbus
-```
+It never stops a program that Claude did not start. Heavy work takes longer this way, and freezes become less likely, not impossible.
 
 ## Try it
 
-- "My Mac hangs when I run Claude Code and Codex together. Can you fix it?"
+- "My Mac hangs when I run several agents. What is using all the memory?"
 - "Why is my Mac so hot while the tests run?"
-- "I want to run four agents at once without freezing my Mac."
+- "Run the full test suite, but keep my Mac usable."
 
 ## Good to know
 
 - macOS only.
-- The plugin collects nothing. `aheno` keeps a small log of the jobs it slowed or paused, only on your Mac. It goes online only when you run `aheno update`.
-- To undo the setup, run `aheno uninstall`. That also turns protection off.
+- It collects nothing and sends nothing. The only file it makes is an empty lock file, `~/.heavy-work.lock`, which you can delete at any time.
 
-Source and help: https://github.com/farilyaz/ahenobarbus
+## The aheno app
+
+The author also makes [aheno](https://github.com/farilyaz/ahenobarbus), a separate open source command-line tool that does this all the time and for every agent. This plugin does not install, run or need it.
+
+Questions and problems: https://github.com/farilyaz/ahenobarbus/issues
