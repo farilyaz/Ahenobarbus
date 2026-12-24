@@ -262,6 +262,7 @@ pub fn run(o: Options) -> io::Result<()> {
 }
 
 fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> io::Result<()> {
+    mac::remember();
     let me = std::process::id() as i32;
     let uid = unsafe { libc::getuid() };
     let mut recent: HashMap<Id, Instant> = HashMap::new();
@@ -429,7 +430,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         let mut work = jobs::find(&table, o.only, &services, me, uid, &mac::args, &crate::is_queued);
         if o.locals && o.only.is_none() {
             let allowed = allowed_apps();
-            let may = |p: &mac::Proc| agents::app_name(&mac::path(p.id.pid)).is_some_and(|a| allowed.iter().any(|n| n == a));
+            let may = |p: &mac::Proc| {
+                !allowed.is_empty() && agents::app_name(&mac::path(p.id.pid)).is_some_and(|a| allowed.iter().any(|n| n == a))
+            };
             work.extend(jobs::locals(&table, &services, &may, me, uid, &mac::args, &crate::is_queued));
         }
         if o.enforce {
@@ -752,7 +755,13 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         // Look closer only when seconds matter, as looking costs something too.
         let filling = now.health == Health::Danger && now.cause == Cause::Memory && worse.is_none();
         let tense = strict || filling || growth >= 64 << 20;
-        let pace = if tense { tick.min(TENSE) } else { tick };
+        let nothing = work.is_empty() && t.held.is_empty() && t.slowed.is_empty();
+        let pace = match (nothing, tense) {
+            // Nobody to look after. A job needs longer than this to become a problem.
+            (true, false) if now.health == Health::Calm => tick * 3,
+            (false, true) => tick.min(TENSE),
+            _ => tick,
+        };
         let asleep = Instant::now();
         thread::sleep(pace);
         late = asleep.elapsed().saturating_sub(pace);

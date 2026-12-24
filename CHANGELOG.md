@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The guard needs about half the CPU for each look, because it no longer asks macOS every second for what hardly ever changes. With no agent jobs around it looks only every three seconds
 - The download is 22% smaller, comes over one connection, and tries again when the network drops for a moment
 - On a new Mac the installer adds its folder to your PATH, in one marked line, so `aheno` works in the next window. Before, you had to paste a line yourself
 - A heavy command starts when the memory it usually needs is free. The guard measures that per folder, and only this Mac ever sees it. If no other heavy job runs, there is nothing to wait for

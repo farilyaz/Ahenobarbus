@@ -1,6 +1,13 @@
 //! Everything we ask macOS: memory, swap, heat and processes. No root needed.
 use crate::policy::Vitals;
-use std::{collections::HashMap, ffi::CString, mem, ptr, sync::OnceLock};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    ffi::CString,
+    mem, ptr,
+    sync::OnceLock,
+    time::{Duration, Instant, SystemTime},
+};
 
 #[repr(C)]
 struct Timebase {
@@ -49,6 +56,52 @@ pub struct Proc {
     pub away: u64,
     /// Total CPU time used so far, in nanoseconds.
     pub cpu_ns: u64,
+}
+
+/// What a program is and where it lives hardly ever changes, so the guard asks once in a while.
+struct Known {
+    start: u64,
+    name: String,
+    since: Instant,
+    path: Option<String>,
+    args: Option<Vec<String>>,
+}
+
+thread_local! {
+    /// Only the guard uses this. None: always ask.
+    static KNOWN: RefCell<Option<HashMap<i32, Known>>> = const { RefCell::new(None) };
+}
+
+/// From now on, `path` and `args` may be up to 30 seconds old.
+pub fn remember() {
+    KNOWN.with(|k| *k.borrow_mut() = Some(HashMap::new()));
+}
+
+/// Forgets what may have changed. A program that just started may still turn into another one.
+fn refresh(all: &HashMap<i32, Proc>) {
+    KNOWN.with(|k| {
+        let mut k = k.borrow_mut();
+        let Some(k) = k.as_mut() else { return };
+        let same = |pid: &i32, was: &Known| all.get(pid).is_some_and(|p| p.id.start == was.start && p.name == was.name);
+        k.retain(|pid, was| was.since.elapsed() < Duration::from_secs(30) && same(pid, was));
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_micros() as u64;
+        for p in all.values().filter(|p| now.saturating_sub(p.id.start) > 5_000_000) {
+            k.entry(p.id.pid).or_insert_with(|| Known {
+                start: p.id.start,
+                name: p.name.clone(),
+                since: Instant::now(),
+                path: None,
+                args: None,
+            });
+        }
+    });
+}
+
+fn known<T: Clone>(pid: i32, which: fn(&mut Known) -> &mut Option<T>, ask: fn(i32) -> T) -> T {
+    KNOWN.with(|k| match k.borrow_mut().as_mut().and_then(|k| k.get_mut(&pid)) {
+        Some(was) => which(was).get_or_insert_with(|| ask(pid)).clone(),
+        None => ask(pid),
+    })
 }
 
 fn sysctl<T: Copy>(name: &str) -> Option<T> {
@@ -292,14 +345,16 @@ pub fn processes() -> HashMap<i32, Proc> {
     let bytes = (pids.len() * 4) as i32;
     let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
     pids.truncate(n.max(0) as usize);
-    let mut out = HashMap::new();
+    let me = unsafe { libc::getuid() };
+    let mut out = HashMap::with_capacity(pids.len());
     for pid in pids.into_iter().filter(|p| *p > 0) {
         let Some(b) = bsdinfo(pid) else { continue };
         let mut name = text(&b.pbi_name);
         if name.is_empty() {
             name = text(&b.pbi_comm);
         }
-        let (mem, away, cpu_ns) = usage(pid);
+        // macOS does not tell this about programs of other users.
+        let (mem, away, cpu_ns) = if b.pbi_uid == me { usage(pid) } else { (0, 0, 0) };
         out.insert(
             pid,
             Proc {
@@ -316,6 +371,7 @@ pub fn processes() -> HashMap<i32, Proc> {
             },
         );
     }
+    refresh(&out);
     out
 }
 
@@ -363,6 +419,10 @@ pub fn is_stopped(pid: i32) -> bool {
 
 /// Command line of a process. Empty if macOS will not tell us.
 pub fn args(pid: i32) -> Vec<String> {
+    known(pid, |k| &mut k.args, ask_args)
+}
+
+fn ask_args(pid: i32) -> Vec<String> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut buf = vec![0u8; 256 * 1024];
     let mut len = buf.len();
@@ -379,6 +439,10 @@ pub fn args(pid: i32) -> Vec<String> {
 
 /// Full path of the program a process runs.
 pub fn path(pid: i32) -> String {
+    known(pid, |k| &mut k.path, ask_path)
+}
+
+fn ask_path(pid: i32) -> String {
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
     String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned()
@@ -406,4 +470,29 @@ pub fn set_slow(id: Id, slow: bool) -> bool {
 /// Signals a process only if it is still the one we saw.
 pub fn signal(id: Id, sig: i32) -> bool {
     id.pid > 1 && id_of(id.pid) == Some(id) && unsafe { libc::kill(id.pid, sig) } == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remembers_a_program_until_it_turns_into_another() {
+        remember();
+        let me = std::process::id() as i32;
+        let mut all = processes();
+        let p = all.get_mut(&me).unwrap();
+        p.id.start -= 60_000_000; // It has run for a while.
+        refresh(&all);
+        assert_eq!(known(me, |k| &mut k.path, |_| "first".into()), "first");
+        refresh(&all);
+        assert_eq!(known(me, |k| &mut k.path, |_| "second".into()), "first");
+        all.get_mut(&me).unwrap().name = "other".into();
+        refresh(&all);
+        assert_eq!(known(me, |k| &mut k.path, |_| "third".into()), "third");
+        all.get_mut(&me).unwrap().id.start = u64::MAX / 2; // Just started, so ask every time.
+        refresh(&all);
+        assert_eq!(known(me, |k| &mut k.path, |_| "fourth".into()), "fourth");
+        assert_eq!(known(me, |k| &mut k.path, |_| "fifth".into()), "fifth");
+    }
 }
