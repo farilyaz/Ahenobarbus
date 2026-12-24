@@ -1,6 +1,6 @@
-//! `aheno setup`: turns protection on and connects your agents. A person answers
-//! the questions, or says yes in the window when an agent runs it.
-use crate::{connect, consent, login, mac, mode, policy};
+//! `aheno setup`: turns protection on and connects your agents, after one question.
+//! A person answers it in the terminal, or in a window when an agent runs it.
+use crate::{connect, consent, login};
 use std::{
     env, fs,
     io::{self, IsTerminal, Write},
@@ -140,7 +140,11 @@ fn names(files: &[&PathBuf]) -> String {
             [("/.claude/", "Claude Code"), ("/.codex/", "Codex"), ("/.gemini/", "Gemini CLI"), ("/opencode/", "OpenCode")];
         known.iter().find(|(folder, _)| f.contains(folder)).map(|(_, name)| *name)
     };
-    files.iter().filter_map(name).collect::<Vec<_>>().join(", ")
+    let all: Vec<_> = files.iter().filter_map(name).collect();
+    match all.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => all.concat(),
+    }
 }
 
 pub const ABOUT_GUARD: &str = "ahenobarbus then works in the background. When the Mac struggles while you use it, agents' jobs make room for your apps. Before it gets too hot or full, it slows or pauses the newest heavy jobs, and lets them go on afterwards. Nothing is ever killed.";
@@ -176,43 +180,36 @@ pub fn run() -> io::Result<()> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         return run_for_agent();
     }
-    let v = mac::vitals();
-    println!("\n  ahenobarbus keeps this Mac responsive while AI agents work.");
-    println!("  Right now: {}, {}% of memory free.\n", policy::assess(v, 0, policy::PAUSE_BELOW).why, v.free_pct);
-    println!("  1  Safe       your apps first, and jobs give way before the Mac gets hot or full. Recommended");
-    println!("  2  Strict     one heavy job at a time, on the cool cores, and only while the Mac is calm");
-    println!("  3  Watch      only write a log, never touch anything");
-    println!("  4  Not now\n");
-    println!("  1 to 3 also start at login. Nothing is ever killed, and `aheno uninstall` undoes it.\n");
-    match ask("  Press Enter for Safe, or type a number:")?.as_str() {
-        choice @ ("" | "1" | "2") => {
-            mode::set(choice == "2")?;
-            login::install(&["--enforce".into()])?;
-            println!("  Protection is on. Change it any time with: aheno mode safe, or aheno mode strict\n");
-        }
-        "3" => {
-            login::install(&[])?;
-            println!("  Watching. It will not touch anything.\n");
-        }
-        _ => println!("  Left as it was.\n"),
-    }
+    println!("\n  ahenobarbus keeps your Mac smooth while AI agents work.\n");
+    println!("  - Runs in the background, also after you close this window and after a restart");
+    println!("  - When the Mac struggles, agents' jobs make room for what you are using");
+    println!("  - Nothing is ever killed. To undo everything: aheno uninstall\n");
     let (hooks, notes) = (connect::files(&home()), files(&home(), NOTED));
-    if !hooks.is_empty() || !notes.is_empty() {
-        println!("  Your agents can also share this Mac automatically: their builds and tests then");
-        println!("  wait for room before they start. This adds a few lines to:");
+    let who = names(&hooks.iter().chain(&notes).collect::<Vec<_>>());
+    if !who.is_empty() {
+        println!("  Heavy commands of {who} will also take turns. That adds a few lines to:");
         hooks.iter().chain(&notes).for_each(|f| println!("    {}", f.display()));
-        if ["y", "yes"].contains(&ask("\n  Connect them? [y/N]")?.as_str()) {
-            connect_all(&hooks, &notes)?;
-            println!("  Connected, from the next agent session on.");
-            if hooks.iter().any(|f| f.ends_with("hooks.json")) {
-                println!("  Codex asks you to approve this once: type /hooks in Codex.");
-            }
-            println!();
-        } else {
-            println!("  Skipped.\n");
-        }
+        println!();
     }
-    println!("  You can close this window, it works in the background. Run `aheno` any time to look.\n");
+    let on = login::acts();
+    if on && who.is_empty() {
+        println!("  It is on already.\n");
+        return Ok(());
+    }
+    let answer = ask(if on { "  It is on already. Connect your agents again? [Y/n]" } else { "  Turn it on? [Y/n]" })?;
+    if !["", "y", "yes"].contains(&answer.as_str()) {
+        println!("\n  Nothing was changed. When you want it: aheno setup\n");
+        return Ok(());
+    }
+    if !on {
+        login::install(&["--enforce".into()])?;
+    }
+    connect_all(&hooks, &notes)?;
+    println!("\n  It is on. You can close this window and forget about it.");
+    println!("  To see how your Mac is doing: aheno\n");
+    if hooks.iter().any(|f| f.ends_with("hooks.json")) {
+        println!("  Codex asks you to approve this once: type /hooks in Codex.\n");
+    }
     Ok(())
 }
 

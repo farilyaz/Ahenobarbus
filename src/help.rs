@@ -1,5 +1,17 @@
 //! All help texts, and what to say about a mistyped command.
 pub const HELP: &str = "
+  ahenobarbus keeps your Mac smooth while many AI agents run.
+
+    aheno setup        turn it on. One question, then you can forget about it
+    aheno              how your Mac is doing, live. q closes it
+    aheno log          what it did. --today sums it up
+    aheno uninstall    turn it off, and undo everything
+
+  Agents: aheno help agents. Everything else: aheno help all
+
+";
+
+pub const ALL: &str = "
   ahenobarbus keeps your Mac responsive while many AI agents run.
 
   LOOK
@@ -10,7 +22,7 @@ pub const HELP: &str = "
     aheno demo               the live view with made-up data
 
   PROTECT
-    aheno setup              turn protection on, and connect your agents
+    aheno setup              turn it on, and connect your agents. Asks once
     aheno install            only turn it on, now and after every login
     aheno uninstall          turn it off, and undo the setup
     aheno mode [safe|strict] safe eases jobs before the Mac struggles, strict long before
@@ -25,7 +37,7 @@ pub const HELP: &str = "
     aheno resume             emergency: undo everything the guard did
     aheno notify             send a test notification
 
-  More: aheno help <command>, or aheno help options
+  More: aheno help <command>, or aheno help options for every setting
 
 ";
 
@@ -82,7 +94,7 @@ const COMMANDS: &[&str] = &[
 pub fn about(command: &str) -> Option<String> {
     let start = format!("aheno {command}");
     let is_it = |l: &&str| l.trim().strip_prefix(&start).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
-    let mut lines: Vec<&str> = HELP.lines().filter(is_it).collect();
+    let mut lines: Vec<&str> = ALL.lines().filter(is_it).collect();
     let more: Vec<&str> = OPTIONS.lines().skip_while(|l| !is_it(l)).take_while(|l| !l.is_empty()).collect();
     lines.extend(more.iter().skip(!lines.is_empty() as usize));
     (!lines.is_empty()).then(|| format!("\n{}\n\n", lines.join("\n")))

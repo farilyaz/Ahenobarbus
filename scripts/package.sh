@@ -43,9 +43,7 @@ class Aheno < Formula
 
   def caveats
     <<~EOS
-      Turn protection on, now and after every login:
-        aheno install
-      Let your agents take turns too:
+      Turn it on. It asks one question:
         aheno setup
       Before you uninstall, turn it off:
         aheno uninstall

@@ -409,6 +409,74 @@ fn only_a_person_can_turn_protection_on() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Like a person in a terminal window, who types `keys`. The service manager of macOS
+/// is replaced by a script that only takes notes, as nothing here may turn on a real guard.
+fn in_terminal(dir: &std::path::Path, bin: &std::path::Path, command: &str, keys: &str) -> (Option<i32>, String) {
+    use std::io::{Read, Write};
+    use std::os::fd::FromRawFd;
+    let (mut ours, mut theirs) = (0, 0);
+    let null = std::ptr::null_mut();
+    assert_eq!(unsafe { libc::openpty(&mut ours, &mut theirs, null, null.cast(), null.cast()) }, 0);
+    let (mut ours, theirs) = unsafe { (fs::File::from_raw_fd(ours), fs::File::from_raw_fd(theirs)) };
+    ours.write_all(keys.as_bytes()).unwrap();
+    let mut c = Command::new(bin);
+    c.arg(command).env("HOME", dir).env("AHENO_HOME", dir.join("own")).env("AHENO_TEST_LAUNCHCTL", dir.join("launchctl"));
+    let end = || Stdio::from(theirs.try_clone().unwrap());
+    let mut child = c.stdin(end()).stdout(end()).stderr(end()).spawn().unwrap();
+    let code = child.wait().unwrap().code();
+    let mut text = vec![0; 9999];
+    let n = ours.read(&mut text).unwrap();
+    (code, String::from_utf8_lossy(&text[..n]).into())
+}
+
+#[test]
+fn one_yes_turns_everything_on_and_uninstall_leaves_nothing() {
+    let dir = temp("yes");
+    let settings = dir.join(".claude/settings.json");
+    let service = dir.join("Library/LaunchAgents/io.github.farilyaz.ahenobarbus.plist");
+    let before = "{\n  \"model\": \"opus\"\n}\n";
+    fs::create_dir_all(dir.join(".claude")).unwrap();
+    fs::write(&settings, before).unwrap();
+    let calls = dir.join("calls");
+    fs::write(dir.join("launchctl"), format!("#!/bin/sh\necho \"$1\" >> '{}'\n", calls.display())).unwrap();
+    sh(&format!("chmod +x '{}'", dir.join("launchctl").display()));
+    let bin = dir.join("aheno");
+    fs::copy(BIN, &bin).unwrap();
+
+    let (code, said) = in_terminal(&dir, &bin, "setup", "n\n");
+    assert!(code == Some(0) && said.contains("Nothing was changed"), "{said}");
+    assert!(!service.exists() && !calls.exists());
+    assert_eq!(fs::read_to_string(&settings).unwrap(), before);
+
+    // Only the Return key.
+    let (code, said) = in_terminal(&dir, &bin, "setup", "\n");
+    assert!(code == Some(0) && said.contains("It is on. You can close this window"), "{said}");
+    let plist = fs::read_to_string(&service).unwrap();
+    assert!(plist.contains("--enforce") && plist.contains(&*bin.to_string_lossy()), "{plist}");
+    assert!(fs::read_to_string(&calls).unwrap().contains("bootstrap"));
+    let connected = fs::read_to_string(&settings).unwrap();
+    assert!(connected.contains("hook") && connected.contains("opus"), "{connected}");
+
+    // A second time changes nothing.
+    fs::remove_file(&calls).unwrap();
+    let (_, said) = in_terminal(&dir, &bin, "setup", "\n");
+    assert!(said.contains("It is on already") && !calls.exists(), "{said}");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), connected);
+
+    let (code, _) = in_terminal(&dir, &bin, "uninstall", "");
+    assert!(code == Some(0) && !service.exists());
+    let value = |text: &str| text.split_whitespace().collect::<String>();
+    assert_eq!(value(&fs::read_to_string(&settings).unwrap()), value(before));
+
+    // The same for an agent, with one click by the person.
+    let mut c = Command::new(&bin);
+    c.arg("setup").env("HOME", &dir).env("AHENO_HOME", dir.join("own")).env("AHENO_TEST_ANSWER", "yes");
+    let out = c.env("AHENO_TEST_LAUNCHCTL", dir.join("launchctl")).stdin(Stdio::null()).output().unwrap();
+    assert!(out.status.success() && service.exists(), "{out:?}");
+    assert_eq!(value(&fs::read_to_string(&settings).unwrap()), value(&connected));
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn asking_for_help_never_does_anything() {
     let dir = temp("help");
@@ -568,11 +636,12 @@ fn your_own_programs_are_paused_last_and_come_back_first() {
         let log = fs::read_to_string(dir.join("history.log")).unwrap_or_default();
         log.lines().filter_map(|l| l.split(verb).nth(1)?.split(' ').next().map(String::from)).collect::<Vec<_>>()
     };
-    wait_for("both to pause", || paused(2) && paused(3));
+    // It pauses first and writes that down right after.
+    wait_for("both to pause", || paused(2) && paused(3) && order("  paused ").len() >= 2);
     assert_eq!(order("  paused "), ["sleep", "pytest"], "yours must not go first");
     assert!(!paused(1), "the oldest agent job keeps running");
     fs::write(dir.join("vitals"), CALM).unwrap();
-    wait_for("both to come back", || !paused(2) && !paused(3));
+    wait_for("both to come back", || !paused(2) && !paused(3) && order("  resumed ").len() >= 2);
     assert_eq!(order("  resumed "), ["pytest", "sleep"], "yours comes back first");
     fs::remove_dir_all(dir).unwrap();
 }

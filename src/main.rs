@@ -340,6 +340,7 @@ fn main() {
         Some("__keeper") => keeper::main(),
         Some("version" | "--version" | "-V") => println!("aheno {}", env!("CARGO_PKG_VERSION")),
         Some("help") if rest.first().is_some_and(|a| a == "agents") => print!("{}", setup::AGENTS),
+        Some("help") if rest.first().is_some_and(|a| a == "all") => print!("{}", help::ALL),
         Some("help") if rest.first().is_some_and(|a| a == "options") => print!("{}", help::OPTIONS),
         Some("help" | "--help" | "-h") => match rest.first() {
             None => print!("{}", help::HELP),

@@ -25,8 +25,15 @@ fn plist(program: &str, flags: &[String]) -> String {
     )
 }
 
+/// Is it installed, and does it do more than watch?
+pub fn acts() -> bool {
+    fs::read_to_string(file()).is_ok_and(|text| text.contains("<string>--enforce</string>"))
+}
+
+/// Tests must never turn on a real guard. Only a debug build lets them pretend.
 fn launchctl(args: &[&str]) -> bool {
-    Command::new("/bin/launchctl").args(args).output().is_ok_and(|o| o.status.success())
+    let program = env::var("AHENO_TEST_LAUNCHCTL").ok().filter(|_| cfg!(debug_assertions));
+    Command::new(program.as_deref().unwrap_or("/bin/launchctl")).args(args).output().is_ok_and(|o| o.status.success())
 }
 
 fn domain() -> String {

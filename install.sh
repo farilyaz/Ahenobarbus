@@ -46,15 +46,12 @@ main() {
         launchctl kickstart -k "gui/$(id -u)/io.github.farilyaz.ahenobarbus" >/dev/null 2>&1 || true
         echo "What you had turned on now uses this version."
     elif [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
-        "$folder/aheno" install </dev/tty || echo "Turn protection on with: $aheno install"
-        echo "To only watch: $aheno install --watch. To turn it off: $aheno uninstall"
+        "$folder/aheno" setup </dev/tty || echo "Turn it on with: $aheno setup"
     else
         # Agents install without a terminal. What runs all the time is for a person to decide.
         echo "Protection is not on yet. Run this next: $aheno setup"
         echo "If an agent runs it, a window on this Mac asks the person for one click."
-        return
     fi
-    echo "Let your agents take turns too: $aheno setup"
 }
 
 fail() {

@@ -101,7 +101,7 @@ Every line is a name, a graph and a value.
 
 If a job started with `aheno run` is paused, the agent sees `aheno: paused to protect this Mac` and is told not to kill or restart it. A paused job that was started any other way gets no message.
 
-`aheno setup` can add the rules to the instruction files of Gemini CLI and OpenCode. It always shows you which files it will change. `aheno help agents` prints them.
+`aheno setup` adds the rules to the instruction files of Gemini CLI and OpenCode, if you have them. It shows you which files it will change before it asks. To turn on protection and connect nothing, use `aheno install`. `aheno help agents` prints them.
 
 **You decide what runs in the background.** When an agent runs `aheno setup`, `aheno install`, `aheno mode` or `aheno apps allow`, a window on your Mac asks you, and nothing changes until you click yes. Return means "Not now". After a no, agents cannot ask again for 10 minutes. Without a screen, for example over ssh, it refuses. This prevents accidents; it is not a security barrier.
 
