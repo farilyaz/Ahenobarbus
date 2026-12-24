@@ -34,6 +34,10 @@ pub enum Cause {
     Load,
     /// They have calmed down, but not enough to give anything back.
     Steady,
+    /// You are using the Mac, and jobs fill the fast cores that your apps need.
+    Share,
+    /// You are still there, so jobs stay on the slower cores.
+    Behind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +92,62 @@ pub fn crisis(v: Vitals, swap_growth: u64, stalls: usize) -> Option<(Cause, &'st
         Some((Cause::Heat, "Your Mac is far too hot"))
     } else {
         None
+    }
+}
+
+/// Puts what you are using first. While you are at the Mac, the fast cores are for
+/// your apps, and agents' jobs use the slower ones. When you are away, or the jobs
+/// leave enough room, they get everything.
+#[derive(Default)]
+pub struct Sharing {
+    /// How busy the fast cores were in the last few seconds.
+    fast: f32,
+}
+
+impl Sharing {
+    /// With more than this taken, your apps start to wait.
+    const FULL: f32 = 60.0;
+    /// Seconds without a key or a mouse move until you count as away.
+    const AWAY: f64 = 120.0;
+
+    /// Once per second. `behind`: some jobs already use the slower cores.
+    pub fn state(&mut self, fast: u32, untouched: f64, behind: bool) -> Option<State> {
+        self.fast += (fast as f32 - self.fast) * 0.5;
+        let s = |cause, why| Some(State { health: Health::Strained, cause, why });
+        if untouched >= Self::AWAY {
+            None
+        } else if self.fast > Self::FULL {
+            s(Cause::Share, "keeping the fast cores for your apps")
+        } else if behind {
+            s(Cause::Behind, "keeping the fast cores for your apps")
+        } else {
+            None
+        }
+    }
+}
+
+/// MB per second between memory and disk. macOS can call memory fine while it does
+/// this all the time, but every app then waits for the disk.
+#[derive(Default)]
+pub struct Swapping {
+    speed: f32,
+}
+
+impl Swapping {
+    const HARD: f32 = 30.0;
+    const SOME: f32 = 10.0;
+
+    /// Once per second. Loading one big app swaps for a moment, which is fine.
+    pub fn state(&mut self, mb_per_second: u64) -> Option<State> {
+        self.speed += (mb_per_second.min(200) as f32 - self.speed) * 0.15;
+        let s = |health, why| Some(State { health, cause: Cause::Memory, why });
+        if self.speed > Self::HARD {
+            s(Health::Danger, "the Mac keeps moving memory to the disk")
+        } else if self.speed > Self::SOME {
+            s(Health::Strained, "memory is getting tight")
+        } else {
+            None
+        }
     }
 }
 
@@ -229,9 +289,12 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     // Efficient cores make far less heat, so on a hot Mac even the oldest stays there.
     let hot = danger && state.cause == Cause::Heat;
     // To stay cool the oldest takes its turn there too, after all others.
-    let load = state.cause == Cause::Load;
+    let load = matches!(state.cause, Cause::Load | Cause::Share);
+    // The slower cores are where jobs belong while you use the Mac, for as long as you do.
+    let behind = matches!(state.cause, Cause::Share | Cause::Behind);
     let first = |j: &Job| Some(j.id) == keep && !load && state.cause != Cause::Steady;
-    let too_long = |j: &&Job| !hot && j.slowed_for.is_some_and(|d| d >= max_pause || first(j)) && j.paused_for.is_none();
+    let too_long =
+        |j: &&Job| !hot && !behind && j.slowed_for.is_some_and(|d| d >= max_pause || first(j)) && j.paused_for.is_none();
     if let Some(job) = jobs.iter().filter(too_long).min_by_key(|j| j.id.start) {
         return Action::Restore(job.id);
     }
@@ -240,7 +303,8 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
         return Action::Restore(job.id);
     }
     // While memory is only tight, slowing the newest gives older ones time to finish and free some.
-    if matches!(state.cause, Cause::Heat | Cause::Crowd | Cause::Load) || (state.cause == Cause::Memory && !danger) {
+    if matches!(state.cause, Cause::Heat | Cause::Crowd | Cause::Load | Cause::Share) || (state.cause == Cause::Memory && !danger)
+    {
         let next = jobs
             .iter()
             .filter(|j| {
@@ -328,6 +392,34 @@ mod tests {
     }
     fn full() -> State {
         v(4, 5, 0)
+    }
+    #[test]
+    fn what_you_use_goes_first() {
+        let mut s = Sharing::default();
+        assert_eq!(s.state(100, 500.0, false), None, "nobody is there");
+        assert_eq!(s.state(100, 1.0, false).unwrap().cause, Cause::Share);
+        let share = s.state(100, 1.0, false).unwrap();
+        assert_eq!(decide(share, &[job(1, None), job(2, None)], MAX), Action::Slow(id(2)));
+        assert_eq!(decide(share, &[job(1, None), slowed(2)], MAX), Action::Slow(id(1)), "then the oldest too");
+        let long = Job { slowed_for: Some(MAX * 9), ..job(1, None) };
+        assert_eq!(decide(share, std::slice::from_ref(&long), MAX), Action::Wait, "the slower cores are no pause");
+        (0..9).for_each(|_| assert!(s.state(0, 1.0, true).is_none_or(|x| x.health != Health::Calm)));
+        let behind = s.state(0, 1.0, true).unwrap();
+        assert_eq!(behind.cause, Cause::Behind);
+        assert_eq!(decide(behind, &[long, job(2, None)], MAX), Action::Wait);
+        let stuck = Job { starved: true, ..slowed(1) };
+        assert_eq!(decide(behind, &[stuck], MAX), Action::Restore(id(1)));
+        assert_eq!(s.state(0, 1.0, false), None, "one small job may stay where it is");
+        assert_eq!(s.state(90, 121.0, true), None, "you left, so they get everything");
+    }
+    #[test]
+    fn swapping_all_the_time_counts_but_a_burst_does_not() {
+        let mut s = Swapping::default();
+        assert!(s.state(150).is_none_or(|s| s.health != Health::Danger), "opening a big app");
+        (0..20).for_each(|_| assert!(s.state(0).is_none_or(|x| x.health != Health::Calm)));
+        assert_eq!(s.state(0), None);
+        (0..30).for_each(|_| assert!(s.state(60).is_none_or(|x| x.health != Health::Calm)));
+        assert_eq!(s.state(60).unwrap().health, Health::Danger);
     }
 
     #[test]

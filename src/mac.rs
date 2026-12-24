@@ -115,6 +115,55 @@ fn host() -> u32 {
     *HOST.get_or_init(|| unsafe { mach_host_self() })
 }
 
+fn faked(field: usize) -> Option<Option<u64>> {
+    let text = std::fs::read_to_string(std::env::var_os("AHENO_TEST_VITALS")?).unwrap_or_default();
+    Some(text.split_whitespace().nth(field).and_then(|n| n.parse().ok()))
+}
+
+/// Bytes moved between memory and the disk since the Mac started, both ways.
+pub fn swapped() -> u64 {
+    const HOST_VM_INFO64: libc::c_int = 4;
+    let mut s: libc::vm_statistics64 = unsafe { mem::zeroed() };
+    let mut count = (mem::size_of_val(&s) / 4) as u32;
+    let rc =
+        unsafe { libc::host_statistics64(host(), HOST_VM_INFO64, (&mut s as *mut libc::vm_statistics64).cast(), &mut count) };
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(0) as u64;
+    if rc == 0 {
+        (s.swapins + s.swapouts) * page
+    } else {
+        0
+    }
+}
+
+/// MB per second moved, from two readings. Tests write it into their file.
+pub fn swap_speed(before: u64, after: u64, time: std::time::Duration) -> u64 {
+    match faked(7) {
+        Some(fake) => fake.unwrap_or(0),
+        None => (after.saturating_sub(before) as f64 / time.as_secs_f64().max(0.001) / 1e6) as u64,
+    }
+}
+
+/// Seconds since someone last used the keyboard, mouse or trackpad. It says when, not what.
+pub fn untouched() -> f64 {
+    type Since = unsafe extern "C" fn(i32, u32) -> f64;
+    static SINCE: OnceLock<Option<Since>> = OnceLock::new();
+    if let Some(fake) = faked(8) {
+        return fake.map_or(f64::MAX, |n| n as f64);
+    }
+    // Loaded only here, as every other command would start slower with it.
+    let since = SINCE.get_or_init(|| unsafe {
+        let lib = libc::dlopen(c"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics".as_ptr(), libc::RTLD_LAZY);
+        if lib.is_null() {
+            return None;
+        }
+        let f = libc::dlsym(lib, c"CGEventSourceSecondsSinceLastEventType".as_ptr());
+        (!f.is_null()).then(|| mem::transmute::<*mut libc::c_void, Since>(f))
+    });
+    const HARDWARE: i32 = 1;
+    const ANY: u32 = u32::MAX;
+    since.map_or(f64::MAX, |f| unsafe { f(HARDWARE, ANY) })
+}
+
 /// CPU time of each core since the Mac started: user, system, idle, nice.
 pub fn core_ticks() -> Vec<[u32; 4]> {
     const PROCESSOR_CPU_LOAD_INFO: libc::c_int = 2;

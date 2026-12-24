@@ -249,6 +249,10 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let (mut slow_ticks, mut slow_at) = (ticks, Instant::now());
     let (mut cores, mut budget, mut eased) = (mac::core_ticks(), budget(), None::<Instant>);
     let testing = std::env::var_os("AHENO_TEST_VITALS").is_some();
+    let (mut sharing, mut swapping) = (policy::Sharing::default(), policy::Swapping::default());
+    let (mut share, mut churn) = (None::<State>, None::<State>);
+    let mut swapped = mac::swapped();
+    let mut shared: Option<Instant> = None;
     let mut late = Duration::ZERO;
     let mut strict = false;
     let mut last_health = None;
@@ -292,6 +296,11 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         if late >= STALL && !testing && (now.health, now.cause) != (Health::Danger, Cause::Memory) {
             now = State { health: Health::Danger, cause: Cause::Memory, why: "the Mac is stalling" };
         }
+        // Swapping hard, though macOS says that there is memory left.
+        let worse = churn.filter(|c| c.health == Health::Danger && now.health != Health::Danger);
+        if let Some(c) = churn.filter(|_| worse.is_some() || now.health == Health::Calm) {
+            now = c;
+        }
         if last_health != Some(now.why) {
             let line = format!("{} ({}% of memory free)", now.why, vitals.free_pct);
             // Only danger is worth keeping in the history.
@@ -310,6 +319,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         let prevent = now.health == Health::Calm || (now.health == Health::Strained && now.cause == Cause::Heat);
         let state = if now.health == Health::Calm && crowded && over_cap {
             State { health: Health::Strained, cause: Cause::Crowd, why: "too many agents at once" }
+        } else if let Some(share) = share.filter(|_| !strict && now.health != Health::Danger) {
+            share
         } else if let Some(load) = budget.state(!t.slowed.is_empty()).filter(|_| !strict && prevent) {
             load
         } else if now.health == Health::Calm && Instant::now() < settled_at {
@@ -423,11 +434,16 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         }
         if slow_at.elapsed() >= tick {
             let total_cpu = mac::cpu_percent(slow_ticks, ticks);
+            let since = slow_at.elapsed();
             (slow_ticks, slow_at) = (ticks, Instant::now());
             over_cap = total_cpu > o.cpu_cap;
             let new = mac::core_ticks();
             let fast = mac::fast_percent(&cores, &new);
             cores = new;
+            share = sharing.state(fast, mac::untouched(), !t.slowed.is_empty());
+            let moved = mac::swapped();
+            churn = swapping.state(mac::swap_speed(swapped, moved, since));
+            swapped = moved;
             if budget.see(fast, vitals.thermal) {
                 std::fs::write(crate::home().join("budget"), format!("{}", budget.limit))?;
                 say(&format!("learned: long jobs may keep the fast cores {:.0}% busy on this Mac", budget.limit));
@@ -466,7 +482,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         // Cooling takes a while, so look at the effect of each step first. A swarm
         // can fill memory within seconds, so there half of the jobs stop at once,
         // and in strict mode all that may.
-        let urgent = state.health == Health::Danger && (strict || state.cause == Cause::Memory);
+        // Swapping is slow and steady, so there one job at a time is enough.
+        let urgent = state.health == Health::Danger && (strict || (state.cause == Cause::Memory && worse.is_none()));
         // Yours are not counted: they go one by one, once pausing agents did not help.
         let running = list.iter().filter(|j| j.paused_for.is_none() && !j.local).count();
         let mut steps = match (urgent, strict) {
@@ -483,7 +500,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 (w, format!("{} (pid {}, {} MB)", w.name, id.pid, w.mem >> 20))
             };
             let action = if strict { policy::decide_strict(state, &list) } else { policy::decide(state, &list, o.max_pause) };
-            let at_once = matches!(action, Action::Slow(_)) && (strict || state.cause == Cause::Heat);
+            let at_once = matches!(action, Action::Slow(_)) && (strict || matches!(state.cause, Cause::Heat | Cause::Share));
             if moved && !at_once && !strict {
                 quiet_until = Instant::now() + tick * 3;
                 break;
@@ -510,12 +527,19 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 }
                 Action::Slow(id) => {
                     let name = label(id).1;
-                    let quiet = state.cause == Cause::Load;
+                    let quiet = matches!(state.cause, Cause::Load | Cause::Share);
                     slow(id, &name, quiet, &table, t, keeper)?;
                     if !quiet {
                         say(&format!("slowed {name}: {}", state.why));
                     } else {
                         println!("eased {name}");
+                        if state.cause == Cause::Share {
+                            if shared.is_none_or(|at| at.elapsed() > tick * 3600) {
+                                say(&format!("you are using the Mac, so jobs moved to the slower cores, starting with {name}"));
+                            }
+                            shared = Some(Instant::now());
+                            continue;
+                        }
                         if eased.is_none_or(|at| at.elapsed() > tick * 600) {
                             say(&format!("easing off before it gets warm, starting with {name}"));
                         }

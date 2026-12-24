@@ -199,6 +199,31 @@ fn a_long_load_is_eased_before_it_gets_warm() {
 }
 
 #[test]
+fn jobs_make_room_while_you_use_the_mac() {
+    let mut lab = Lab::new("share", 16);
+    lab.guard(true);
+    // Fast cores full, no swapping, and a key was pressed a second ago.
+    lab.set("1 80 0 0 60 99999 100 0 1");
+    wait_for("jobs to move over", || lab.slowed(1) && lab.slowed(2));
+    lab.set("1 80 0 0 60 99999 10 0 1");
+    sleep(Duration::from_millis(300));
+    assert!(lab.slowed(2) && !lab.paused(1) && !lab.paused(2), "they stay there while you do");
+    lab.set("1 80 0 0 60 99999 10 0 300");
+    wait_for("full speed once you left", || !lab.slowed(1) && !lab.slowed(2));
+}
+
+#[test]
+fn constant_swapping_pauses_the_newest_job() {
+    let mut lab = Lab::new("churn", 17);
+    lab.guard(true);
+    lab.set("2 35 7000 0 40 99999 0 80");
+    wait_for("the newest to pause", || lab.paused(2));
+    assert!(!lab.paused(1), "one job always goes on");
+    lab.set(CALM);
+    wait_for("job to resume", || !lab.paused(2));
+}
+
+#[test]
 fn watching_never_pauses() {
     let mut lab = Lab::new("watch", 5);
     lab.guard(false);
