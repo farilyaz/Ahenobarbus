@@ -209,8 +209,9 @@ fn jobs_make_room_while_you_use_the_mac() {
     // With some swapping too, and a key pressed a second ago.
     lab.set("1 80 0 0 95 99999 100 20 1");
     wait_for("the newest to move over", || lab.slowed(2));
-    assert!(!lab.slowed(1), "the oldest keeps a fast core, if that is enough");
     wait_for("the oldest to follow", || lab.slowed(1));
+    let log = fs::read_to_string(lab.dir.join("history.log")).unwrap();
+    assert!(log.contains(&format!("starting with sleep (pid {}", lab.pid(2))), "the newest goes first:\n{log}");
     lab.set("1 80 0 0 60 99999 10 0 1");
     sleep(Duration::from_millis(300));
     assert!(lab.slowed(2) && !lab.paused(1) && !lab.paused(2), "they stay there while you do");
