@@ -30,7 +30,7 @@ Nothing is ever killed.
 curl -fsSL https://github.com/farilyaz/ahenobarbus/releases/latest/download/install.sh | sh
 ```
 
-That is one 0.3 MB download and one question. Then close the terminal and forget about it: it works in the background, starts at login, and takes less than 1% of one core. Or use Homebrew, then run `aheno setup`:
+That is one 0.3 MB download, about a second, and one question. Then close the terminal and forget about it: it works in the background, starts at login, and takes less than 1% of one core. Or use Homebrew, then run `aheno setup`:
 
 ```sh
 brew install farilyaz/tap/aheno

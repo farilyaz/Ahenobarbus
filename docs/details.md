@@ -183,3 +183,7 @@ cargo build --release && scripts/live.py
 ```
 
 `src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/agents.rs` counts agents per app, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/balance.rs` makes agents' heavy commands wait for room, `src/sizes.rs` remembers how much memory they need, `src/connect.rs` connects it to agents, `src/queue.rs` handles `aheno run`, `src/check.rs` answers agents, `src/setup.rs` asks you what to turn on, and `src/mac.rs` talks to macOS.
+
+## Removing it
+
+`aheno uninstall` turns everything off and disconnects your agents. Then delete the program, which `which aheno` finds, and the folder `~/.aheno`. If the installer added its folder to your PATH, that is one line in `~/.zprofile` that ends with `# added by aheno`. Keep that line if other programs live in the same folder. With Homebrew, run `brew uninstall aheno` instead of deleting the program.

@@ -528,6 +528,57 @@ fn one_yes_turns_everything_on_and_uninstall_leaves_nothing() {
 /// The pretend releases are files, and no home folder here has a login service, so the
 /// real guard of this Mac is never touched.
 #[test]
+fn a_first_install_works_in_the_next_window() {
+    let dir = temp("first");
+    let shop = dir.join("shop");
+    fs::create_dir_all(&shop).unwrap();
+    fs::copy(BIN, shop.join("aheno")).unwrap();
+    let pack = |end: &str, how: &str| {
+        let each = format!("f=aheno-$c.tar.{end}; tar {how} $f aheno; shasum -a 256 $f > $f.sha256");
+        sh(&format!("cd '{}'; rm -f *.tar.*; for c in arm64 x86_64; do {each}; done", shop.display()));
+    };
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh");
+    let install = |home: &str, shell: &str| {
+        let home = dir.join(home);
+        fs::create_dir_all(&home).unwrap();
+        let mut c = Command::new("/bin/sh");
+        c.arg(script).env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").env("SHELL", shell);
+        let out = c.env("AHENO_FROM", format!("file://{}", shop.display())).stdin(Stdio::null()).output().unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    // A new window, like Terminal opens it.
+    let works = |home: &str, shell: &str| {
+        let home = dir.join(home);
+        let mut c = Command::new(shell);
+        c.args(["-l", "-c", "aheno --version"]).env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin");
+        c.output().unwrap().status.success()
+    };
+    pack("xz", "cJf");
+    fs::create_dir_all(dir.join("zsh")).unwrap();
+    fs::write(dir.join("zsh/.zprofile"), "export MINE=1").unwrap();
+    for _ in 0..2 {
+        let (ok, said) = install("zsh", "/bin/zsh");
+        assert!(ok && works("zsh", "/bin/zsh"), "{said}");
+    }
+    let profile = fs::read_to_string(dir.join("zsh/.zprofile")).unwrap();
+    assert!(profile.starts_with("export MINE=1\n") && profile.lines().count() == 2, "{profile}");
+
+    // Versions before 0.3.1 were packed another way, and bash must keep reading the file it has.
+    pack("gz", "czf");
+    fs::create_dir_all(dir.join("bash")).unwrap();
+    fs::write(dir.join("bash/.profile"), "export MINE=1\n").unwrap();
+    let (ok, said) = install("bash", "/bin/bash");
+    assert!(ok && works("bash", "/bin/bash") && !dir.join("bash/.bash_profile").exists(), "{said}");
+    let (ok, said) = install("other", "/bin/tcsh");
+    assert!(ok && said.contains("Add it to your PATH"), "{said}");
+
+    sh(&format!("rm '{}'/*.tar.*", shop.display()));
+    let (ok, said) = install("none", "/bin/zsh");
+    assert!(!ok && said.contains("Nothing was installed") && !dir.join("none/.zprofile").exists(), "{said}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn update_installs_only_what_is_newer_and_undamaged() {
     let dir = temp("update");
     let (bin, shop) = (dir.join("bin"), dir.join("shop"));
@@ -539,7 +590,7 @@ fn update_installs_only_what_is_newer_and_undamaged() {
     fs::copy(BIN, &ours).unwrap();
     fs::write(shop.join("aheno"), "#!/bin/sh\necho aheno 99.0.0\n").unwrap();
     let pack =
-        "chmod +x aheno; for c in arm64 x86_64; do f=aheno-$c.tar.gz; tar czf $f aheno; shasum -a 256 $f > $f.sha256; done";
+        "chmod +x aheno; for c in arm64 x86_64; do f=aheno-$c.tar.xz; tar cJf $f aheno; shasum -a 256 $f > $f.sha256; done";
     sh(&format!("cd '{}'; {pack}", shop.display()));
     let update = |program: &std::path::Path, latest: &str| {
         let mut c = Command::new(program);
@@ -556,7 +607,7 @@ fn update_installs_only_what_is_newer_and_undamaged() {
     }
     assert!(!update(&ours, "<html>").0);
     for c in ["arm64", "x86_64"] {
-        fs::write(shop.join(format!("aheno-{c}.tar.gz.sha256")), format!("{}  aheno-{c}.tar.gz\n", "0".repeat(64))).unwrap();
+        fs::write(shop.join(format!("aheno-{c}.tar.xz.sha256")), format!("{}  aheno-{c}.tar.xz\n", "0".repeat(64))).unwrap();
     }
     let (ok, said) = update(&ours, "99.0.0");
     assert!(!ok && said.contains("damaged") && said.contains("You still have"), "{said}");

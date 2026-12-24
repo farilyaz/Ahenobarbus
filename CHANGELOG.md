@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The download is 22% smaller, comes over one connection, and tries again when the network drops for a moment
+- On a new Mac the installer adds its folder to your PATH, in one marked line, so `aheno` works in the next window. Before, you had to paste a line yourself
 - A heavy command starts when the memory it usually needs is free. The guard measures that per folder, and only this Mac ever sees it. If no other heavy job runs, there is nothing to wait for
 - `aheno log` tells when a job ran on the slower cores for a minute or more, so that a slow build is not a mystery
 - A program in `~/.aheno/protect` also protects the job that started it: `make dev` is not paused when your server is part of it. This works right away, also for jobs already held back

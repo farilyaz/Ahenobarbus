@@ -11,15 +11,15 @@ main() {
         *) chip=x86_64 ;;
     esac
     from="${AHENO_FROM:-https://github.com/farilyaz/ahenobarbus/releases/latest/download}"
-    file="aheno-$chip.tar.gz"
     temp=$(mktemp -d)
     trap 'rm -rf "$temp"' EXIT
 
     echo "Downloading aheno for $chip..."
-    curl -fsSL "$from/$file" -o "$temp/$file" || fail "could not download $from/$file"
-    curl -fsSL "$from/$file.sha256" -o "$temp/$file.sha256" || fail "could not download the checksum"
+    file="aheno-$chip.tar.xz"
+    # Versions before 0.3.1 come as gz.
+    get "$file" 2>/dev/null || { file="aheno-$chip.tar.gz" && get "$file"; } || fail "could not download it. Nothing was installed."
     (cd "$temp" && shasum -a 256 -c "$file.sha256" >/dev/null 2>&1) || fail "the download is damaged. Nothing was installed."
-    tar xzf "$temp/$file" -C "$temp"
+    tar xf "$temp/$file" -C "$temp"
     "$temp/aheno" --version >/dev/null || fail "the program does not start on this Mac. Nothing was installed."
 
     folder=$(pick)
@@ -33,10 +33,11 @@ main() {
     aheno=aheno
     if [ -z "$other" ]; then
         aheno="$folder/aheno"
-        echo
-        echo "Your terminal does not look in that folder yet. Run this once, then open a new window:"
-        echo "  echo 'export PATH=\"$folder:\$PATH\"' >> ~/.zprofile"
-        echo
+        if [ -z "${AHENO_DIR:-}" ] && add_path; then
+            echo "Added that folder to your PATH in $profile. New terminal windows know the command aheno."
+        else
+            echo "Your terminal does not look in that folder. Add it to your PATH: $folder"
+        fi
     elif [ "$other" != "$folder/aheno" ]; then
         echo "Note: your terminal finds another copy first, in $other"
     fi
@@ -52,6 +53,35 @@ main() {
         echo "Protection is not on yet. Run this next: $aheno setup"
         echo "If an agent runs it, a window on this Mac asks the person for one click."
     fi
+}
+
+# Both files over one connection, and again if the network drops for a moment.
+get() {
+    curl -fsSL --fail-early --retry 2 --connect-timeout 15 \
+        "$from/$1" -o "$temp/$1" "$from/$1.sha256" -o "$temp/$1.sha256"
+}
+
+# Adds one line to the file that your shell reads when a window opens.
+add_path() {
+    line="export PATH=\"$folder:\$PATH\" # added by aheno"
+    case "${SHELL:-}" in
+        */zsh) profile="${ZDOTDIR:-$HOME}/.zprofile" ;;
+        */bash)
+            # bash reads only the first of these that exists.
+            for profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$HOME/.bash_profile"; do
+                [ ! -f "$profile" ] || break
+            done ;;
+        */fish)
+            profile="$HOME/.config/fish/conf.d/aheno.fish"
+            line="fish_add_path \"$folder\" # added by aheno"
+            mkdir -p "$HOME/.config/fish/conf.d" 2>/dev/null || return 1 ;;
+        *) return 1 ;;
+    esac
+    grep -qsF "$line" "$profile" && return
+    # Starts on a line of its own, also if the file does not end with one.
+    if [ -n "$(tail -c 1 "$profile" 2>/dev/null)" ]; then line="
+$line"; fi
+    (echo "$line" >>"$profile") 2>/dev/null
 }
 
 fail() {

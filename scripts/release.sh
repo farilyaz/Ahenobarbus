@@ -16,11 +16,11 @@ scripts/package.sh
 
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
-cp dist/*.tar.gz dist/*.sha256 "$temp/"
+cp dist/*.tar.xz dist/*.sha256 "$temp/"
 AHENO_FROM="file://$temp" AHENO_DIR="$temp/bin" sh install.sh </dev/null | cat
 [ "$("$temp/bin/aheno" --version)" = "aheno $version" ] || stop "the installed program has another version"
 
 awk '/^## /{n++} n==1 && !/^## /' CHANGELOG.md >"$temp/notes.md"
-gh release create "v$version" dist/*.tar.gz dist/*.sha256 install.sh \
+gh release create "v$version" dist/*.tar.xz dist/*.sha256 install.sh \
     --repo farilyaz/ahenobarbus --target "$(git rev-parse HEAD)" --title "v$version" --notes-file "$temp/notes.md"
 echo "Next, copy dist/aheno.rb to Formula/ in farilyaz/homebrew-tap."
