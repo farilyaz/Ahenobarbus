@@ -17,10 +17,9 @@ use std::{
 
 /// Commands that keep a Mac busy, with the subcommands that do so. None: all of them.
 const HEAVY: &[(&str, Option<&[&str]>)] = &[
-    ("cargo", Some(&["build", "b", "test", "t", "check", "c", "clippy", "bench", "doc", "nextest", "install"])),
-    ("go", Some(&["build", "test", "vet"])),
+    ("cargo", Some(&["build", "b", "test", "t", "check", "c", "clippy", "bench", "doc", "nextest", "install", "run", "r"])),
+    ("go", Some(&["build", "test", "vet", "run"])),
     ("swift", Some(&["build", "test"])),
-    ("docker", Some(&["build", "buildx"])),
     ("next", Some(&["build"])),
     ("vite", Some(&["build"])),
     ("cmake", Some(&["--build"])),
@@ -59,12 +58,57 @@ const HEAVY: &[(&str, Option<&[&str]>)] = &[
     ("ruff", Some(&["check"])),
     ("ctest", None),
     ("sbt", None),
+    ("rspec", None),
+    ("rake", Some(HEAVY_SCRIPTS)),
+    ("phpunit", None),
+    ("mix", Some(&["test", "compile"])),
+    ("zig", Some(&["build", "test"])),
+    ("nix", Some(&["build"])),
+    ("nx", Some(&["build", "test", "lint", "run-many", "affected"])),
+    ("golangci-lint", Some(&["run"])),
+    ("hatch", Some(&["test", "build"])),
+    ("ffmpeg", None),
 ];
 /// Words in script names that mean work: `npm run test:unit`, `python train.py`.
 const HEAVY_SCRIPTS: &[&str] = &["test", "build", "lint", "typecheck", "type-check", "train", "bench"];
 /// Commands that only start another one.
-const THROUGH: &[&str] =
-    &["time", "nice", "env", "npx", "bunx", "uvx", "exec", "command", "caffeinate", "sudo", "timeout", "gtimeout"];
+const THROUGH: &[&str] = &[
+    "time",
+    "nice",
+    "env",
+    "npx",
+    "bunx",
+    "uvx",
+    "exec",
+    "command",
+    "caffeinate",
+    "sudo",
+    "timeout",
+    "gtimeout",
+    "if",
+    "then",
+    "else",
+    "elif",
+    "while",
+    "until",
+    "do",
+    "!",
+    "{",
+];
+/// Options that are followed by a value, as in `pnpm --filter web test`.
+fn with_value(program: &str) -> &'static [&'static str] {
+    match program {
+        "npm" => &["--prefix", "--workspace", "-w"],
+        "pnpm" => &["--filter", "-F", "--dir", "-C"],
+        "yarn" => &["--cwd"],
+        "bun" => &["--filter", "--cwd"],
+        "lerna" => &["--scope"],
+        "docker" | "docker-compose" => &["--file", "-f", "--project-name", "-p", "--context"],
+        _ => &[],
+    }
+}
+/// What `make` and others do quickly.
+const QUICK: &[&str] = &["help", "clean"];
 
 /// Splits a shell line into commands and words. Quoted text stays one word, so
 /// `git commit -m "cargo test"` is not mistaken for a test run.
@@ -130,6 +174,15 @@ pub fn heavy(line: &str) -> Option<String> {
     commands(line).iter().find_map(|c| heavy_words(c))
 }
 
+/// `./build.sh`, `scripts/run-tests.sh`: only the name counts, we do not read it.
+fn script(word: &str) -> Option<String> {
+    let name = word.rsplit('/').next()?;
+    let stem =
+        [".sh", ".bash", ".zsh"].iter().find_map(|end| name.strip_suffix(end)).or(word.starts_with("./").then_some(name))?;
+    let work = |part: &str| HEAVY_SCRIPTS.contains(&part) || part == "tests";
+    stem.split(['_', '-', '.']).any(work).then(|| name.to_string())
+}
+
 pub fn heavy_words(words: &[String]) -> Option<String> {
     let first = words.first()?;
     let rest = &words[1..];
@@ -149,16 +202,32 @@ pub fn heavy_words(words: &[String]) -> Option<String> {
     }
     if jobs::SHELLS.contains(&program) {
         // `zsh -lc "cargo test"`
-        let at = rest.iter().position(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('c'))?;
-        return heavy(rest.get(at + 1)?);
+        let short = |w: &&String| w.starts_with('-') && !w.starts_with("--");
+        if let Some(at) = rest.iter().position(|w| short(&w) && w.contains('c')) {
+            return heavy(rest.get(at + 1)?);
+        }
+        return script(rest.iter().find(|w| !w.starts_with('-'))?);
     }
     if THROUGH.contains(&program) {
         let skip = rest.iter().take_while(|w| w.starts_with('-') || w.starts_with(|c: char| c.is_ascii_digit())).count();
         return heavy_words(&rest[skip..]);
     }
-    if rest.iter().any(|w| ["--help", "--version", "-V", "--watch", "--watchAll"].contains(&w.as_str())) {
+    if rest.iter().any(|w| ["--help", "--version", "-version", "-V", "--watch", "--watchAll"].contains(&w.as_str())) {
         return None; // Quick, or never finishes.
     }
+    if let Some(name) = script(first) {
+        return Some(name);
+    }
+    let options = with_value(program);
+    let mut value = false;
+    let left = rest.iter().filter(|w| {
+        let skip = std::mem::replace(&mut value, options.contains(&w.as_str()));
+        !(skip || value)
+    });
+    let left = left.cloned().collect::<Vec<_>>();
+    // `pnpm -r test`
+    let flags = if options.is_empty() { 0 } else { left.iter().take_while(|w| w.starts_with('-')).count() };
+    let rest = &left[flags..];
     let plain = |from: &[String]| from.iter().position(|w| !w.starts_with('-') && !w.starts_with('+'));
     let named = |script: &str| script.split(['/', ':', '_', '-', '.']).any(|part| HEAVY_SCRIPTS.contains(&part));
     match program {
@@ -166,9 +235,24 @@ pub fn heavy_words(words: &[String]) -> Option<String> {
             let skip = rest[1..].iter().take_while(|w| w.starts_with('-') || w.parse::<u64>().is_ok()).count();
             return heavy_words(&rest[1 + skip..]);
         }
-        "node" => return heavy_words(rest),
+        // `rspec` runs as `ruby /somewhere/bin/rspec`.
+        "node" | "ruby" => return heavy_words(rest),
+        "php" => {
+            let test = rest.iter().any(|w| w == "test") && rest.first().is_some_and(|w| w == "artisan");
+            return if test { Some("artisan test".into()) } else { heavy_words(rest) };
+        }
+        "bundle" if rest.first().is_some_and(|w| w == "exec") => return heavy_words(&rest[1..]),
+        "yarn" if rest.first().is_some_and(|w| w == "workspace") => {
+            return heavy_words(&[&["yarn".to_string()], rest.get(2..)?].concat());
+        }
+        "docker" | "docker-compose" => {
+            let words: Vec<&str> = rest.iter().map(String::as_str).filter(|w| *w != "compose").collect();
+            let first = words.iter().find(|w| !w.starts_with('-'))?;
+            let builds = ["build", "buildx"].contains(first) || (*first == "up" && words.contains(&"--build"));
+            return builds.then(|| "docker build".into());
+        }
         "uv" | "poetry" if rest.first().is_some_and(|w| w == "run") => return heavy_words(&rest[1..]),
-        "npm" | "pnpm" | "yarn" | "bun" if rest.first().is_some_and(|w| w == "run") => {
+        "npm" | "pnpm" | "yarn" | "bun" | "lerna" if rest.first().is_some_and(|w| w == "run") => {
             return rest.get(1).filter(|s| named(s) && !s.contains("watch")).map(|s| format!("{program} {s}"));
         }
         p if p.starts_with("python") => {
@@ -192,7 +276,11 @@ pub fn heavy_words(words: &[String]) -> Option<String> {
     }
     let (_, subs) = HEAVY.iter().find(|(name, _)| *name == program)?;
     match subs {
-        None => Some(program.into()),
+        None => {
+            let mut what = rest.iter().filter(|w| !w.starts_with('-')).peekable();
+            let quick = what.peek().is_some() && what.all(|w| QUICK.contains(&w.as_str()));
+            (!quick).then(|| program.into())
+        }
         Some(subs) => {
             let sub = rest.iter().find(|w| subs.contains(&w.as_str()) || (!w.starts_with('-') && !w.starts_with('+')))?;
             subs.contains(&sub.as_str()).then(|| format!("{program} {sub}"))
@@ -332,6 +420,8 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64
 }
 
+/// Milliseconds it takes to see how busy the CPU is.
+const FIRST: u64 = 200;
 /// Time between two commands that waited too long.
 const APART: Duration = Duration::from_secs(10);
 /// After this much longer, a command starts no matter what.
@@ -433,9 +523,11 @@ fn wait_in_line(name: &str, needs: Option<u64>, slots: usize, max: Duration) -> 
         }
     };
     let mut meters: HashMap<mac::Id, Meter> = HashMap::new();
-    let (mut ticks, mut ticks_at, mut spare) = (mac::cpu_ticks(), Instant::now(), false);
+    let (mut ticks, mut ticks_at, mut spare, mut measured) = (mac::cpu_ticks(), Instant::now(), false, false);
     loop {
-        if ticks_at.elapsed() >= Duration::from_secs(1) {
+        // The first look only needs to be long enough to be right.
+        if ticks_at.elapsed() >= Duration::from_millis(if measured { 1000 } else { FIRST }) {
+            measured = true;
             let new = mac::cpu_ticks();
             spare = mac::cpu_percent(ticks, new) < 70;
             (ticks, ticks_at) = (new, Instant::now());
@@ -472,6 +564,10 @@ fn wait_in_line(name: &str, needs: Option<u64>, slots: usize, max: Duration) -> 
             busy >= limit(if spare { state.health } else { Health::Strained }, slots, cores) as f32 || (full && (busy > 0.0 || since.elapsed().as_secs() < 60));
         // Commands that waited too long still start one after another.
         let just_now = granted_within(APART).next().is_some();
+        if blocked && !full && !measured {
+            thread::sleep(Duration::from_millis(FIRST));
+            continue;
+        }
         if !blocked || (since.elapsed() >= max && !just_now) || since.elapsed() >= max + GIVE_UP {
             break;
         }
@@ -563,6 +659,54 @@ mod tests {
         assert!(!waits(1, "cargo", 0));
         assert!(!waits(1, "sh", 50_000_000_000), "it does the work itself");
         assert!(!waits(55_000_000, "sleep", 0), "its build is about to start");
+    }
+    #[test]
+    fn recognizes_loops_languages_and_scripts() {
+        for (line, name) in [
+            ("for i in 1 2; do make; done", "make"),
+            ("if true; then cargo test; fi", "cargo test"),
+            ("while ! make; do sleep 1; done", "make"),
+            ("bundle exec rspec spec/a", "rspec"),
+            ("ruby /x/bin/rspec", "rspec"),
+            ("php artisan test", "artisan test"),
+            ("vendor/bin/phpunit", "phpunit"),
+            ("mix test", "mix test"),
+            ("go run .", "go run"),
+            ("lerna run test", "lerna test"),
+            ("docker compose -f a.yml build web", "docker build"),
+            ("docker compose up -d --build", "docker build"),
+            ("docker buildx build .", "docker build"),
+            ("pnpm --filter web test", "pnpm test"),
+            ("pnpm -r --filter web run build", "pnpm build"),
+            ("yarn workspace web build", "yarn build"),
+            ("npm --prefix app test", "npm test"),
+            ("./build.sh --fast", "build.sh"),
+            ("bash -e scripts/run-tests.sh", "run-tests.sh"),
+            ("sh -c 'make'", "make"),
+            ("pnpm -w test", "pnpm test"),
+            ("make clean all", "make"),
+            ("ffmpeg -i a.mov b.mp4", "ffmpeg"),
+        ] {
+            assert_eq!(heavy(line).as_deref(), Some(name), "{line}");
+        }
+        for line in [
+            "make help",
+            "ffmpeg -version",
+            "rake db:migrate",
+            "make clean",
+            "docker compose up",
+            "docker ps",
+            "pnpm --filter test add x",
+            "./start.sh",
+            "bash deploy.sh",
+            "/bin/test -f x",
+            "test -f build.sh",
+            "cat build.sh",
+            "echo then make",
+            "for t in build test; do echo $t; done",
+        ] {
+            assert_eq!(heavy(line), None, "{line}");
+        }
     }
     #[test]
     fn knows_where_a_command_runs() {

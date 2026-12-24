@@ -893,6 +893,21 @@ fn whoever_waits_longest_goes_first() {
 }
 
 #[test]
+fn a_long_queue_of_one_agent_does_not_block_the_others() {
+    let dir = fs::canonicalize(temp("two-lines")).unwrap();
+    fs::write(dir.join("vitals"), CALM).unwrap();
+    let _first = agent(&dir, "first", &format!("'{BIN}' run --slots 1 sleep 30"));
+    sleep(Duration::from_millis(400));
+    let _second = agent(&dir, "second", &format!("'{BIN}' run --slots 1 sleep 30 2> '{}/said'", dir.display()));
+    wait_for("the second to wait", || fs::read_to_string(dir.join("said")).is_ok_and(|t| t.contains("already running")));
+    let t = Instant::now();
+    let ask = r#"echo '{"tool_name":"Bash","tool_input":{"command":"make"}}'"#;
+    let mut asks = agent(&dir, "third", &format!("{ask} | '{BIN}' hook --slots 1 --max-wait 2 > /dev/null"));
+    assert!(asks.wait().unwrap().success());
+    assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+}
+
+#[test]
 fn a_broken_hook_message_never_stops_a_command() {
     let dir = temp("odd");
     for text in ["", "{", "[]", r#"{"tool_name":"Bash"}"#, r#"{"tool_name":"Edit","tool_input":{"command":"make"}}"#] {

@@ -94,8 +94,9 @@ fn turn(slots: usize, max_wait: Duration) -> io::Result<Option<File>> {
             told = true;
         }
     };
+    // Not the line of the hook: this one can take as long as the job ahead does.
     let line = loop {
-        match try_lock("line")? {
+        match try_lock("run-line")? {
             Some(f) => break f,
             None => tell("other jobs are ahead"),
         }

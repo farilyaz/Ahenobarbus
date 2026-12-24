@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Several `aheno run` commands that wait for each other no longer hold up the builds of other agents. Before, a build could wait two minutes for nothing
+- Recognizes heavy commands in loops and `if`, in Ruby, PHP, Elixir, Zig, Nix, Nx, Lerna and Hatch, `ffmpeg`, `cargo run`, `go run`, `docker compose build`, `pnpm --filter web test`, and scripts such as `./build.sh`. `make clean` and `make help` no longer wait
+- When there is room, a command next to a running build starts after 0.2 seconds instead of one
+- A job paused for memory rests for at least 10 seconds. Before, the last one sometimes continued in the same second, which only moved memory around
 - When memory is short, jobs that nobody waits for pause first, and a build that an agent waits for goes on
 - Waiting commands start in the order in which they came
 - A build that just started counts with the memory it will need, so two big ones no longer start into the same free memory

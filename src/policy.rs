@@ -350,6 +350,9 @@ pub enum Action {
 /// One small step at a time. The oldest job runs at full speed unless the Mac is hot: on a busy
 /// Mac a slowed job can almost stop, and if every job were slowed none would
 /// finish and free its memory. No job is held back longer than `max_pause` at once.
+/// The shortest pause that helps when memory runs out.
+const REST: Duration = Duration::from_secs(10);
+
 pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     // When memory is short, that is a big one: a small job in its place would come and go,
     // and the big one with it. Only when it gets critical may the last big one pause too.
@@ -370,7 +373,9 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     let calm = state.health == Health::Calm;
     let danger = state.health == Health::Danger;
     // Yours come back first.
-    let fits = |j: &&Job| oldest.is_none() || (calm && j.room != Room::Short && turn(j));
+    // But one that paused a moment ago rests first. Stopping it only to start it frees nothing.
+    let rested = |j: &Job| !danger || j.paused_for >= Some(REST);
+    let fits = |j: &&Job| (oldest.is_none() && rested(j)) || (calm && j.room != Room::Short && turn(j));
     if let Some(job) = paused().filter(fits).min_by_key(|j| (!j.local, j.id.start)) {
         return Action::Resume(job.id);
     }
@@ -519,6 +524,12 @@ mod tests {
     }
     fn full() -> State {
         v(4, 5, 0)
+    }
+    #[test]
+    fn a_pause_lasts_long_enough_to_help() {
+        assert_eq!(decide(full(), &[job(1, Some(0))], MAX), Action::Wait);
+        assert_eq!(decide(full(), &[job(1, Some(10))], MAX), Action::Resume(id(1)), "something goes on again");
+        assert_eq!(decide(calm(), &[job(1, Some(0))], MAX), Action::Resume(id(1)));
     }
     #[test]
     fn a_job_that_nobody_waits_for_pauses_first() {
@@ -899,7 +910,7 @@ mod tests {
     }
     #[test]
     fn resumes_when_nothing_else_runs_or_the_wait_is_too_long() {
-        assert_eq!(decide(full(), &[job(2, Some(5))], MAX), Action::Resume(id(2)));
+        assert_eq!(decide(full(), &[job(2, Some(15))], MAX), Action::Resume(id(2)));
         let jobs = [job(1, None), job(2, Some(5)), job(3, Some(91))];
         assert_eq!(decide(full(), &jobs, MAX), Action::Resume(id(3)));
     }
