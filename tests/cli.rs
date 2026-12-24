@@ -804,11 +804,11 @@ fn a_greedy_agent_gives_way_and_a_small_one_keeps_its_speed() {
     let _guard = guard_of(&dir, &["--agents-only", "--max-agents", "99"]);
     let me = std::process::id();
     let work = |n: u32| format!("yes {me}work{n} > /dev/null");
-    let _small = agent(&dir, "small", &format!("{} & wait", work(1)));
+    let _small = agent(&dir, "small", &format!("{} & echo $! > '{}/small-pid'; wait", work(1), dir.display()));
     let _greedy = agent(&dir, "greedy", &format!("{} & {} & {} & wait", work(2), work(3), work(4)));
-    let pid = |n: u32| sh(&format!("pgrep -xf 'yes {me}work{n}'")).trim().parse::<i32>().unwrap_or(0);
-    wait_for("the small one to start", || pid(1) > 0);
-    let small = pid(1);
+    let pid = || fs::read_to_string(dir.join("small-pid")).ok().and_then(|t| t.trim().parse::<i32>().ok());
+    wait_for("the small one to start", || pid().is_some());
+    let small = pid().unwrap();
     // The log, because a busy machine soon gives a starving job its speed back.
     let log = || fs::read_to_string(dir.join("history.log")).unwrap_or_default();
     wait_for("the greedy one to give way", || log().contains("2 agents share the CPU"));
