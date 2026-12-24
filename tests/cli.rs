@@ -149,6 +149,22 @@ fn respects_jobs_another_tool_paused() {
     assert!(lab.paused(1), "someone else paused job 1, so it stays paused");
 }
 
+/// As on a real Mac, where such a job took the place of the last one for a moment, again and again.
+#[test]
+fn a_job_that_another_tool_lets_run_now_and_then_is_not_ours() {
+    let mut lab = Lab::new("theirs", 5);
+    let job = lab.pid(1);
+    assert!(job > 0, "0 would stop this test and everything around it");
+    lab.guard(true);
+    sh(&format!("kill -STOP {job}"));
+    sleep(Duration::from_millis(500));
+    lab.set(DANGER);
+    sh(&format!("kill -CONT {job}"));
+    sleep(Duration::from_millis(900));
+    assert!(!lab.paused(2), "job 2 is the last one we manage, so it keeps running");
+    assert!(!lab.paused(1), "and the other tool decides about job 1");
+}
+
 #[test]
 fn everything_resumes_when_the_guard_is_killed() {
     for (n, sig) in [(2, "KILL"), (3, "TERM"), (4, "INT")] {

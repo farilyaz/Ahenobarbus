@@ -271,6 +271,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut strict = false;
     let mut last_health = None;
     let mut settling: Option<(Id, Instant)> = None;
+    let mut theirs: HashMap<Id, Instant> = HashMap::new();
     let ram = mac::ram();
     let mut said: HashMap<&str, Instant> = HashMap::new();
     let mut settled_at = Instant::now();
@@ -416,9 +417,14 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         let mut busiest: Option<(u64, &str)> = None;
         let mut now_cpu = HashMap::new();
         let mut list: Vec<Job> = vec![];
+        theirs.retain(|_, at| at.elapsed() < GRACE * 2);
         for w in &work {
-            // Paused by another tool: not ours to manage, and not really running.
-            if w.stopped && !t.held.contains_key(&w.id) {
+            // Paused by another tool: not ours to manage, and not really running. Some tools
+            // let a job run for a moment every few seconds. It is still theirs then.
+            if w.stopped && !t.held.contains_key(&w.id) && !recent.contains_key(&w.id) {
+                theirs.insert(w.id, Instant::now());
+            }
+            if theirs.contains_key(&w.id) || (w.stopped && !t.held.contains_key(&w.id)) {
                 continue;
             }
             let used = cpu.get(&w.id).map_or(0, |before| w.cpu_ns.saturating_sub(*before));
