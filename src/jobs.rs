@@ -229,6 +229,18 @@ pub fn find(
     all
 }
 
+/// The tests of this program start pretend jobs, and a real guard would hold those back.
+fn is_our_test(name: &str) -> bool {
+    name.starts_with("aheno_tests-") && std::env::var_os("AHENO_TEST_VITALS").is_none()
+}
+
+/// Is any part of this job `safe`, or something above it? `make dev` cannot be paused
+/// without the server that it started.
+fn touches(root: i32, all: &[&Proc], t: &Table, safe: &dyn Fn(&Proc) -> bool) -> bool {
+    let above = std::iter::successors(t.get(&root), |p| t.get(&p.ppid).filter(|q| q.id.pid > 1)).take(64);
+    all.iter().copied().chain(above).any(safe)
+}
+
 fn collect(
     t: &Table,
     roots: &HashSet<i32>,
@@ -239,6 +251,7 @@ fn collect(
     queued: &dyn Fn(&Proc) -> bool,
 ) -> Vec<Work> {
     let kids = children(t);
+    let any = !lists::is_empty(List::Protect);
     let mut out: Vec<Work> = roots
         .iter()
         .filter_map(|r| {
@@ -248,8 +261,11 @@ fn collect(
                 return None;
             }
             let name = describe(&t[r], args);
-            // With everything it started.
-            if lists::has(List::Protect, &t[r].name) || lists::has(List::Protect, &name) {
+            let safe = |p: &Proc| {
+                let listed = |name: &str| lists::has(List::Protect, name);
+                is_our_test(&p.name) || (any && (listed(&p.name) || listed(&describe(p, args))))
+            };
+            if touches(*r, &all, t, &safe) {
                 return None;
             }
             Some(Work {
@@ -405,6 +421,15 @@ mod tests {
         for label in ["com.openai.codex", "application.com.openai.codex.12", "local.backup", "local.codexes"] {
             assert!(!is_agent_service(label), "{label}");
         }
+    }
+    #[test]
+    fn a_protected_program_protects_what_started_it_and_what_it_starts() {
+        let t = table(&[(2, 1, "claude"), (3, 2, "zsh"), (4, 3, "make"), (5, 4, "server"), (6, 5, "worker"), (7, 3, "cargo")]);
+        let safe = |root| {
+            let all: Vec<&Proc> = tree(root, &children(&t)).iter().filter_map(|p| t.get(p)).collect();
+            touches(root, &all, &t, &|p| p.name == "server")
+        };
+        assert_eq!((safe(4), safe(5), safe(6), safe(7)), (true, true, true, false));
     }
     #[test]
     fn anything_under_aheno_run_counts() {

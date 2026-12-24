@@ -8,6 +8,8 @@ struct Day {
     waited: u64,
     seconds: u64,
     slowed: u64,
+    /// To the slower cores, for a minute or more.
+    moved: u64,
     paused: u64,
     refused: u64,
     /// Seconds.
@@ -27,6 +29,8 @@ fn add_up<'a>(lines: impl Iterator<Item = &'a str>) -> Day {
             d.warm += rest.split(' ').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
         } else if text.starts_with("slowed ") || text.starts_with("easing off ") {
             d.slowed += 1;
+        } else if text.contains(" ran on the slower cores for ") {
+            d.moved += 1;
         } else if text.starts_with("paused ") {
             d.paused += 1;
         } else if text.starts_with("refused ") || text.starts_with("did not start ") {
@@ -68,6 +72,9 @@ fn sentences(d: &Day) -> Vec<String> {
     if d.slowed > 0 {
         out.push(format!("Jobs were slowed {}.", times(d.slowed)));
     }
+    if d.moved > 0 {
+        out.push(format!("Jobs ran on the slower cores {}, for a minute or more.", times(d.moved)));
+    }
     if d.paused > 0 {
         out.push(format!("Jobs were paused {}, and nothing was lost.", times(d.paused)));
     }
@@ -108,10 +115,11 @@ mod tests {
 2026-12-24 01:01:00  cargo test waited 100 s, other heavy jobs were already running
 2026-12-24 01:02:00  pytest waited 80 s, memory was almost out
 2026-12-24 01:03:00  slowed kaggle (pid 5, 39 MB): memory is getting tight
+2026-12-24 01:03:20  cargo test ran on the slower cores for 240 s
 2026-12-24 01:03:30  the Mac was warm for 600 s, and is cool again
 2026-12-24 01:04:00  refused one more agent: memory is running out";
         let d = add_up(log.lines());
-        assert_eq!(d, Day { waited: 2, seconds: 180, slowed: 1, paused: 1, refused: 1, warm: 600, trouble: 1 });
+        assert_eq!(d, Day { waited: 2, seconds: 180, slowed: 1, moved: 1, paused: 1, refused: 1, warm: 600, trouble: 1 });
         assert_eq!(sentences(&d)[1], "It was warm for 10 minutes in all.");
         assert_eq!(sentences(&d)[2], "2 heavy commands waited for room, 3 minutes in all.");
         assert!(sentences(&Day::default()).is_empty());

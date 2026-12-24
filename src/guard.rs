@@ -89,6 +89,17 @@ struct Slowed {
     mark: (Instant, u64),
 }
 
+impl Slowed {
+    /// A build that took longer than usual should not be a mystery.
+    fn report(&self) {
+        let seconds = self.since.elapsed().as_secs();
+        if seconds >= 60 {
+            let name = self.name.split(" (pid").next().unwrap_or(&self.name);
+            say(&format!("{name} ran on the slower cores for {seconds} s"));
+        }
+    }
+}
+
 /// Prints an event and keeps it for `aheno log`.
 fn say(text: &str) {
     println!("{text}");
@@ -273,6 +284,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut late = Duration::ZERO;
     let mut strict = false;
     let mut last_health = None;
+    // The most memory each job has used, and what to remember it as.
+    let mut needs: HashMap<Id, (Option<(String, std::path::PathBuf)>, u64)> = HashMap::new();
     let mut warm = policy::Warm::default();
     let mut settling: Option<(Id, Instant)> = None;
     let mut theirs: HashMap<Id, Instant> = HashMap::new();
@@ -440,6 +453,20 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 }
             }
         }
+        for w in &work {
+            let s = needs.entry(w.id).or_insert_with(|| {
+                let name = crate::balance::heavy_words(&mac::args(w.id.pid));
+                (name.and_then(|n| Some((n, mac::folder(w.id.pid)?))), 0)
+            });
+            s.1 = s.1.max(w.mem);
+        }
+        needs.retain(|id, (what, most)| {
+            let runs = table.get(&id.pid).is_some_and(|p| p.id == *id);
+            if let (false, Some((name, folder))) = (runs, what) {
+                let _ = crate::sizes::learn(name, folder, *most);
+            }
+            runs
+        });
         // Reasons can change every second. A hot Mac stays hot while memory is the bigger problem.
         let behind = !strict && (share.is_some() || vitals.thermal >= 2);
         let mut busiest: Option<(u64, &str)> = None;
@@ -527,14 +554,18 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
 
         let alive = |id: &Id| table.get(&id.pid).map(|p| p.id) == Some(*id);
         // If a job was killed meanwhile, let any children it left carry on normally.
-        for id in t.held.keys().filter(|i| !alive(i)).copied().collect::<Vec<_>>() {
+        for id in t.held.keys().filter(|i| !alive(i) || !work.iter().any(|w| w.id == **i)).copied().collect::<Vec<_>>() {
             resume(&t.held.remove(&id).expect("listed"), keeper)?;
         }
+        // Not ours any more, for example because you just protected it.
+        let ours = |id: &Id| work.iter().any(|w| w.id == *id);
         for id in t.slowed.keys().copied().collect::<Vec<_>>() {
-            if alive(&id) {
+            if alive(&id) && ours(&id) {
                 slow(id, "", false, &table, t, keeper)?;
             } else {
-                unslow(id, &t.slowed.remove(&id).expect("listed"), keeper)?;
+                let s = t.slowed.remove(&id).expect("listed");
+                s.report();
+                unslow(id, &s, keeper)?;
             }
         }
         list.extend(t.held.iter().filter(|(_, h)| !h.by_hand).map(|(id, h)| Job {
@@ -646,6 +677,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 Action::Restore(id) => {
                     let s = t.slowed.remove(&id).expect("came from this list");
                     let text = format!("full speed again: {}", s.name);
+                    s.report();
                     if s.quiet {
                         println!("{text}")
                     } else {

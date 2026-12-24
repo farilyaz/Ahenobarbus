@@ -319,6 +319,16 @@ pub fn processes() -> HashMap<i32, Proc> {
     out
 }
 
+/// The folder a process works in.
+pub fn folder(pid: i32) -> Option<std::path::PathBuf> {
+    let mut info = mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    let size = mem::size_of::<libc::proc_vnodepathinfo>() as i32;
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size) };
+    let info = (n == size).then(|| unsafe { info.assume_init() })?;
+    let path = text(&info.pvi_cdir.vip_path.concat());
+    (!path.is_empty()).then(|| path.into())
+}
+
 /// Paths of the files a process has open.
 pub fn open_files(pid: i32) -> Vec<String> {
     const LIST: libc::c_int = 1; // PROC_PIDLISTFDS

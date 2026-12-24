@@ -15,6 +15,11 @@ exclude = ["assets", ".github"]
 name = "aheno"
 path = "src/main.rs"
 
+# The guard knows this name, and leaves the pretend jobs of our tests alone.
+[[test]]
+name = "aheno_tests"
+path = "tests/cli.rs"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 serde_json = { version = "1", features = ["preserve_order"] }

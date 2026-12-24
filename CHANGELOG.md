@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A heavy command starts when the memory it usually needs is free. The guard measures that per folder, and only this Mac ever sees it. If no other heavy job runs, there is nothing to wait for
+- `aheno log` tells when a job ran on the slower cores for a minute or more, so that a slow build is not a mystery
+- A program in `~/.aheno/protect` also protects the job that started it: `make dev` is not paused when your server is part of it. This works right away, also for jobs already held back
+- Understands `cd app && cargo test`, and tools that run as `python /somewhere/bin/pytest`
 - Pause a job yourself: in `aheno`, pick it with the arrow keys and press `p`. It stays paused until you press `p` again, or until the guard stops
 - `aheno log --today` also says how long the Mac was warm
 - `aheno update` gets the newest version, when you ask for it. It never updates by itself

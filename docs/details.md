@@ -80,7 +80,7 @@ It never touches:
 - your apps, unless you allowed it
 - MCP servers, dev servers and databases it recognizes
 - jobs that another tool has already paused
-- anything you list in `~/.aheno/protect`, one name per line, such as `server.py`, with everything it started
+- anything you list in `~/.aheno/protect`, one name per line, such as `server.py`, with everything it started and the job that started it
 - the oldest heavy job, so work always moves forward. It is never paused, only moved to the cooler cores while the Mac is hot
 
 Nothing is ever killed. A paused job continues exactly where it stopped. No job that someone waits for is paused for more than 90 seconds at once, plus 10 for each big job that comes back before it, unless you change that or use strict mode. A slowed job that gets almost nothing done for 15 seconds, because other programs fill the slower cores, goes back to full speed for at least 30.
@@ -119,6 +119,8 @@ The skill in `skills/mac-freezing` tells agents when to suggest this tool and ho
 - After 4 to 5 minutes the command starts anyway, and never at the same moment as another. If the hook ever fails, the command also just runs.
 
 A calm Mac runs one heavy job per 8 GB of memory or per 4 cores, whichever is more. A strained one runs one per 8 GB. While the Mac is calm and has CPU to spare, a job that uses about one core counts as half, and a paused or idle one not at all. Waiting commands show up in `aheno`.
+
+A command that ran here before starts when the memory it usually needs is free. The guard measures the most each heavy command used, per folder, in `~/.aheno/sizes`. That file never leaves your Mac. If no other heavy job runs, waiting would free nothing, so it starts anyway.
 
 Codex asks you to approve the hook once, with `/hooks`. Heavy commands are recognized by name, so an unusual build script is not held back at the start. Add its name to `~/.aheno/heavy`, one per line. The guard can slow or pause it either way. An agent it does not know goes into `~/.aheno/agents`.
 
@@ -180,4 +182,4 @@ To watch the real guard hold back three small real jobs, and nothing else, for a
 cargo build --release && scripts/live.py
 ```
 
-`src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/agents.rs` counts agents per app, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/balance.rs` makes agents' heavy commands wait for room, `src/connect.rs` connects it to agents, `src/queue.rs` handles `aheno run`, `src/check.rs` answers agents, `src/setup.rs` asks you what to turn on, and `src/mac.rs` talks to macOS.
+`src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/agents.rs` counts agents per app, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/balance.rs` makes agents' heavy commands wait for room, `src/sizes.rs` remembers how much memory they need, `src/connect.rs` connects it to agents, `src/queue.rs` handles `aheno run`, `src/check.rs` answers agents, `src/setup.rs` asks you what to turn on, and `src/mac.rs` talks to macOS.

@@ -32,16 +32,20 @@ pub fn refresh() {
     }
 }
 
-pub fn has(list: List, name: &str) -> bool {
-    let look = |lists: &Lists| {
-        let list = &lists[list as usize];
-        !list.is_empty() && list.contains(&name.to_lowercase())
-    };
+fn look(list: List, at: impl Fn(&[String]) -> bool) -> bool {
     if let Some(lists) = READ.read().ok().as_ref().and_then(|l| l.as_ref()) {
-        return look(lists);
+        return at(&lists[list as usize]);
     }
     refresh();
-    READ.read().ok().and_then(|l| l.as_ref().map(look)).unwrap_or(false)
+    READ.read().ok().and_then(|l| l.as_ref().map(|l| at(&l[list as usize]))).unwrap_or(false)
+}
+
+pub fn has(list: List, name: &str) -> bool {
+    look(list, |l| !l.is_empty() && l.contains(&name.to_lowercase()))
+}
+
+pub fn is_empty(list: List) -> bool {
+    look(list, |l| l.is_empty())
 }
 
 #[cfg(test)]

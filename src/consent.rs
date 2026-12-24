@@ -2,7 +2,7 @@
 //! agent has none, so there a window on this Mac asks, and only a click says yes.
 use crate::{agents, jobs, mac};
 use std::{
-    env, fs,
+    fs,
     io::{self, IsTerminal},
     path::PathBuf,
     process::{Command, Stdio},
@@ -72,7 +72,7 @@ fn asker() -> Option<String> {
 /// Tests never open windows. They answer for the person, which only a debug build allows.
 #[cfg(debug_assertions)]
 fn window(_: &str, _: &str) -> Answer {
-    match env::var("AHENO_TEST_ANSWER").as_deref() {
+    match std::env::var("AHENO_TEST_ANSWER").as_deref() {
         Ok("yes") => Answer::Yes,
         Ok("no") => Answer::No,
         Ok("silence") => Answer::Silence,

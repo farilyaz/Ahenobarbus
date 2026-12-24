@@ -4,8 +4,8 @@ use crate::{
     agents, guard, jobs,
     lists::{self, List},
     mac, mode,
-    policy::{self, Cause, Health},
-    queue,
+    policy::{self, Cause, Health, Room},
+    queue, sizes,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -97,12 +97,20 @@ fn commands(line: &str) -> Vec<Vec<String>> {
     all
 }
 
+/// Where the heavy part of a command runs: agents like to write `cd app && cargo test`.
+fn folder(line: &str, start: PathBuf) -> PathBuf {
+    let all = commands(line);
+    let before = all.iter().take_while(|c| heavy_words(c).is_none());
+    let at = before.filter(|c| c.len() == 2 && c[0] == "cd").fold(start, |at, c| at.join(&c[1]));
+    at.canonicalize().unwrap_or(at)
+}
+
 /// A short name for the heavy part of a command, or None if it is light.
 pub fn heavy(line: &str) -> Option<String> {
     commands(line).iter().find_map(|c| heavy_words(c))
 }
 
-fn heavy_words(words: &[String]) -> Option<String> {
+pub fn heavy_words(words: &[String]) -> Option<String> {
     let first = words.first()?;
     let rest = &words[1..];
     let lower = first.rsplit('/').next().unwrap_or(first).to_lowercase();
@@ -114,6 +122,10 @@ fn heavy_words(words: &[String]) -> Option<String> {
     }
     if program == "eval" {
         return heavy(&rest.join(" "));
+    }
+    // `cargo clippy` runs as `cargo-clippy clippy`.
+    if let Some(sub) = program.strip_prefix("cargo-") {
+        return heavy_words(&["cargo".into(), sub.into()]);
     }
     if jobs::SHELLS.contains(&program) {
         // `zsh -lc "cargo test"`
@@ -142,6 +154,10 @@ fn heavy_words(words: &[String]) -> Option<String> {
         p if p.starts_with("python") => {
             if let Some(at) = rest.iter().position(|w| w == "-m") {
                 return heavy_words(&rest[at + 1..]);
+            }
+            // Installed tools run as `python /somewhere/bin/pytest`.
+            if rest.first().is_some_and(|w| w.contains('/') && !w.ends_with(".py")) {
+                return heavy_words(rest);
             }
             return plain(rest)
                 .filter(|i| *i == 0)
@@ -326,13 +342,13 @@ enum Turn {
 }
 
 /// Waits until the command may start.
-fn wait(name: &str, slots: usize, max: Duration) -> io::Result<Turn> {
-    let turn = wait_in_line(name, slots, max);
+fn wait(name: &str, needs: Option<u64>, slots: usize, max: Duration) -> io::Result<Turn> {
+    let turn = wait_in_line(name, needs, slots, max);
     let _ = fs::remove_file(note(std::process::id()));
     turn
 }
 
-fn wait_in_line(name: &str, slots: usize, max: Duration) -> io::Result<Turn> {
+fn wait_in_line(name: &str, needs: Option<u64>, slots: usize, max: Duration) -> io::Result<Turn> {
     let strict = mode::strict();
     let since = Instant::now();
     let first = scene();
@@ -350,6 +366,7 @@ fn wait_in_line(name: &str, slots: usize, max: Duration) -> io::Result<Turn> {
         thread::sleep(Duration::from_millis(400));
         Ok(())
     };
+    let ram = mac::ram();
     let _line = loop {
         match queue::try_lock("line")? {
             Some(f) => break Some(f),
@@ -367,7 +384,8 @@ fn wait_in_line(name: &str, slots: usize, max: Duration) -> io::Result<Turn> {
             (ticks, ticks_at) = (new, Instant::now());
         }
         let s = scene();
-        let state = policy::assess(mac::vitals(), 0, policy::PAUSE_BELOW);
+        let vitals = mac::vitals();
+        let state = policy::assess(vitals, 0, policy::PAUSE_BELOW);
         let roomy = spare && !strict && state.health == Health::Calm;
         let mut busy = (s.queued + starting(&granted(), &s.running)) as f32;
         for r in s.running.iter().filter(|r| !r.stopped) {
@@ -386,8 +404,11 @@ fn wait_in_line(name: &str, slots: usize, max: Duration) -> io::Result<Turn> {
             continue;
         }
         let full = state.health == Health::Danger && state.cause == Cause::Memory;
+        // Known from earlier runs. Only worth waiting for if another job may free some.
+        let free = ram / 100 * vitals.free_pct.max(0) as u64;
+        let short = busy > 0.0 && needs.is_some_and(|n| Room::of(n, free, ram, policy::PAUSE_BELOW) == Room::Short);
         // With nothing to wait for, low memory only delays a command for a minute.
-        let blocked =
+        let blocked = short ||
             // On a full CPU another job adds heat, but no speed.
             busy >= limit(if spare { state.health } else { Health::Strained }, slots, cores) as f32 || (full && (busy > 0.0 || since.elapsed().as_secs() < 60));
         // Commands that waited too long still start one after another.
@@ -395,7 +416,11 @@ fn wait_in_line(name: &str, slots: usize, max: Duration) -> io::Result<Turn> {
         if !blocked || (since.elapsed() >= max && !just_now) || since.elapsed() >= max + GIVE_UP {
             break;
         }
-        hold(if full { "memory was almost out".into() } else { "other heavy jobs were already running".into() })?;
+        hold(match needs {
+            _ if full => "memory was almost out".into(),
+            Some(n) if short => format!("it usually needs {:.1} GB of memory, and that was not free", n as f64 / 1e9),
+            _ => "other heavy jobs were already running".into(),
+        })?;
     }
     if let Some(agent) = first.agent {
         let mut recent: Vec<_> = granted_within(APART).collect();
@@ -437,12 +462,14 @@ pub fn hook(slots: usize, max: Duration) {
     if ["Agent", "Task", "spawn_agent"].iter().any(|t| input["tool_name"] == *t) {
         return new_agent();
     }
-    let Some(name) = input["tool_input"]["command"].as_str().and_then(heavy) else { return };
+    let line = input["tool_input"]["command"].as_str().unwrap_or_default();
+    let Some(name) = heavy(line) else { return };
     if input["tool_name"] != "Bash" || env::var_os("AHENO_JOB").is_some() {
         return;
     }
     let since = Instant::now();
-    let turn = wait(&name, slots, max);
+    let start = input["cwd"].as_str().map(PathBuf::from).or_else(|| env::current_dir().ok()).unwrap_or_default();
+    let turn = wait(&name, sizes::expect(&name, &folder(line, start)), slots, max);
     let seconds = since.elapsed().as_secs().max(1);
     let why = match turn {
         Ok(Turn::Go(Some(why))) => why,
@@ -463,6 +490,17 @@ pub fn hook(slots: usize, max: Duration) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn knows_where_a_command_runs() {
+        let at = |line: &str| folder(line, PathBuf::from("/no/such")).display().to_string();
+        assert_eq!(at("cargo test"), "/no/such");
+        assert_eq!(at("cd app && cargo test"), "/no/such/app");
+        assert_eq!(at("cd /x; cd 'y z'; make && cd other"), "/x/y z");
+        assert_eq!(heavy("python3 /opt/bin/pytest -q").as_deref(), Some("pytest"));
+        assert_eq!(heavy("python3 /opt/thing"), None);
+        assert_eq!(heavy("/x/cargo-clippy clippy --locked").as_deref(), Some("cargo clippy"));
+        assert_eq!(heavy("cargo-fmt fmt"), None);
+    }
     #[test]
     fn heavy_commands_are_recognized() {
         for (line, name) in [

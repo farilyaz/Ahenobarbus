@@ -691,6 +691,36 @@ fn heavy_commands_of_different_agents_wait_for_each_other() {
 }
 
 #[test]
+fn a_command_waits_for_the_memory_it_usually_needs() {
+    let dir = fs::canonicalize(temp("sizes")).unwrap();
+    fs::write(dir.join("vitals"), CALM).unwrap();
+    fs::copy(BIN, dir.join("make")).unwrap();
+    let make = |secs: u32| format!("cd '{0}'\nAHENO_JOB=1 '{0}/make' run sleep {secs}", dir.display());
+    let sizes = || fs::read_to_string(dir.join("sizes")).unwrap_or_default();
+    let what = format!("\t{}\tmake", dir.display());
+
+    let guard = guard_of(&dir, &[]);
+    let mut job = agent(&dir, "learn", &make(2));
+    assert!(job.wait().unwrap().success());
+    wait_for("its size", || sizes().trim_end().ends_with(&what));
+    drop(guard);
+
+    // No Mac has that much, so it waits for as long as another heavy job runs, and not longer.
+    fs::write(dir.join("sizes"), format!("9999999{what}\n")).unwrap();
+    let _other = agent(&dir, "other", &make(4));
+    sleep(Duration::from_millis(700));
+    let ask = r#"echo '{"tool_name":"Bash","tool_input":{"command":"make"}}'"#;
+    let t = Instant::now();
+    let mut second =
+        agent(&dir, "second", &format!("cd '{}'\n{ask} | '{BIN}' hook --slots 9 --max-wait 20 > said", dir.display()));
+    assert!(second.wait().unwrap().success());
+    let said = fs::read_to_string(dir.join("said")).unwrap();
+    assert!(said.contains("it usually needs"), "{said}");
+    assert!(t.elapsed() > Duration::from_secs(2) && t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_broken_hook_message_never_stops_a_command() {
     let dir = temp("odd");
     for text in ["", "{", "[]", r#"{"tool_name":"Bash"}"#, r#"{"tool_name":"Edit","tool_input":{"command":"make"}}"#] {

@@ -21,6 +21,7 @@ mod mode;
 mod policy;
 mod queue;
 mod setup;
+mod sizes;
 mod ui;
 mod update;
 
