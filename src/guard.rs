@@ -656,7 +656,10 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     } else if let Some((app, mem)) = biggest_app(&table).filter(|_| long && !asked_help) {
                         asked_help = true;
                         let gb = mem as f64 / (1u64 << 30) as f64;
-                        say(&format!("nothing left to hold back. {app} uses the most memory: {gb:.1} GB"));
+                        // One job always runs, so that something finishes. Say so, or it looks forgotten.
+                        let kept = list.iter().find(|j| j.big && j.paused_for.is_none()).map(|j| label(j.id).1);
+                        let what = policy::nothing_more(kept.as_deref());
+                        say(&format!("{what}. {app} uses the most memory: {gb:.1} GB"));
                     }
                 }
                 Action::Wait => (stuck, asked_help, steps) = (None, false, 0),

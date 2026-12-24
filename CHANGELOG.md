@@ -9,6 +9,7 @@
 - `aheno run` runs your command even if it cannot write its own files, for example on a full disk. Before, it refused
 - The guard also starts and learns on a full disk
 - The same danger is logged at most once a minute
+- When one heavy job is left running on purpose, the log names it instead of saying that nothing is left
 - `aheno check` refuses words it does not know
 
 ## 0.3.0
