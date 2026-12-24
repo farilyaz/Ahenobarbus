@@ -226,7 +226,7 @@ pub fn run(o: Options) -> io::Result<()> {
         unsafe { libc::signal(s, stop as extern "C" fn(i32) as libc::sighandler_t) };
     }
     let tick = Duration::from_millis(std::env::var("AHENO_TICK_MS").ok().and_then(|s| s.parse().ok()).unwrap_or(1000).max(20));
-    crate::ui::save_settings(o.cpu_cap, o.enforce)?;
+    let _ = crate::ui::save_settings(o.cpu_cap, o.enforce);
     let mut keeper = Keeper::start()?;
     let mut touched = Touched::default();
     let result = watch(&o, tick, &mut keeper, &mut touched);
@@ -264,6 +264,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut late = Duration::ZERO;
     let mut strict = false;
     let mut last_health = None;
+    let mut said: HashMap<&str, Instant> = HashMap::new();
     let mut settled_at = Instant::now();
     let mut last_look = Instant::now();
     let mut quiet_until = Instant::now();
@@ -312,7 +313,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         if last_health != Some(now.why) {
             let line = format!("{} ({}% of memory free)", now.why, vitals.free_pct);
             // Only danger is worth keeping in the history.
-            if now.health == Health::Danger && now.cause != Cause::Cpu {
+            let known = said.insert(now.why, Instant::now()).is_some_and(|at| at.elapsed() < tick * 60);
+            if now.health == Health::Danger && now.cause != Cause::Cpu && !known {
                 say(&line)
             } else {
                 println!("{line}")
@@ -401,6 +403,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             let may = |p: &mac::Proc| agents::app_name(&mac::path(p.id.pid)).is_some_and(|a| allowed.iter().any(|n| n == a));
             work.extend(jobs::locals(&table, &services, &may, me, uid, &mac::args, &crate::is_queued));
         }
+        // Reasons can change every second. A hot Mac stays hot while memory is the bigger problem.
+        let behind = !strict && (share.is_some() || vitals.thermal >= 2);
         let mut busiest: Option<(u64, &str)> = None;
         let mut now_cpu = HashMap::new();
         let mut list: Vec<Job> = vec![];
@@ -439,7 +443,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     local: w.local,
                     unattended: w.unattended,
                     big: w.mem >> 20 >= o.min_mb,
-                    behind: share.is_some() && !strict,
+                    behind,
+                    cool: slowed_for.is_some() && mac::has_cool_cores() && vitals.thermal < 3,
                     app: w.local && agents::app_name(&mac::path(w.id.pid)).is_some(),
                 });
             }
@@ -466,7 +471,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             churn = swapping.state(mac::swap_speed(swapped, moved, since));
             swapped = moved;
             if budget.see(fast, vitals.thermal) {
-                std::fs::write(crate::home().join("budget"), format!("{}", budget.limit))?;
+                let _ = std::fs::write(crate::home().join("budget"), format!("{}", budget.limit));
                 say(&format!("learned: long jobs may keep the fast cores {:.0}% busy on this Mac", budget.limit));
             }
             if alerts.cpu_over(total_cpu, o.cpu_cap) {
@@ -499,7 +504,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             local: h.local,
             unattended: h.unattended,
             big: true,
-            behind: share.is_some() && !strict,
+            behind,
+            cool: false,
             app: false,
         }));
         recent.retain(|_, at| at.elapsed() < GRACE);

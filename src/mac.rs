@@ -187,6 +187,12 @@ pub fn cpu_ticks() -> [u32; 4] {
     core_ticks().iter().fold([0; 4], |sum, core| std::array::from_fn(|i| u32::wrapping_add(sum[i], core[i])))
 }
 
+/// Apple chips have slower cores that make very little heat. Intel Macs do not.
+pub fn has_cool_cores() -> bool {
+    static LEVELS: OnceLock<i32> = OnceLock::new();
+    *LEVELS.get_or_init(|| sysctl("hw.nperflevels").unwrap_or(1)) > 1
+}
+
 /// Percent of the fast cores, between two readings. Intel Macs have only fast ones.
 pub fn fast_percent(before: &[[u32; 4]], after: &[[u32; 4]]) -> u32 {
     if let Some(p) = std::env::var_os("AHENO_TEST_VITALS") {

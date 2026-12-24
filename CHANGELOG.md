@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Heat no longer pauses jobs that already run on the slower cores, as that cools almost nothing. Only Intel Macs, and Macs close to shutting down, still do that
+- When a Mac is hot and short of memory, jobs no longer switch between fast and slow all the time
+- `aheno run` runs your command even if it cannot write its own files, for example on a full disk. Before, it refused
+- The guard also starts and learns on a full disk
+- The same danger is logged at most once a minute
+- `aheno check` refuses words it does not know
+
 ## 0.3.0
 
 - What you use goes first: when a full Mac struggles while you use it, agents' jobs move to the slower cores, so that your browser and apps stay smooth

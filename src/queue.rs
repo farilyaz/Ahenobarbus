@@ -84,46 +84,57 @@ fn wait(pid: i32) -> io::Result<ExitStatus> {
     }
 }
 
+/// Stands in line until it is this job's turn. It ends when the file is closed.
+fn turn(slots: usize, max_wait: Duration) -> io::Result<Option<File>> {
+    let slots = if mode::strict() { 1 } else { slots };
+    let mut told = false;
+    let mut tell = |why: &str| {
+        if !told {
+            eprintln!("aheno: waiting, {why}");
+            told = true;
+        }
+    };
+    let line = loop {
+        match try_lock("line")? {
+            Some(f) => break f,
+            None => tell("other jobs are ahead"),
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    let turn = loop {
+        match free_slot(slots)? {
+            Some(f) => break Some(f),
+            None => tell(&format!("{slots} heavy job(s) already running")),
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    let since = Instant::now();
+    // Heat can last for hours, so it never holds a job back. Low memory passes.
+    // In strict mode everything counts, for as long as it lasts.
+    while let Some(state) = mode::no_room() {
+        let strict = mode::strict();
+        if !strict && since.elapsed() >= max_wait {
+            break;
+        }
+        tell(&if strict { format!("strict mode: {}", state.why) } else { "your Mac is almost out of memory".into() });
+        thread::sleep(Duration::from_millis(500));
+    }
+    drop(line);
+    Ok(turn)
+}
+
 pub fn run(slots: usize, max_wait: Duration, cmd: &[String]) -> io::Result<i32> {
     // A job inside a job already has a turn. Waiting again would deadlock.
     let nested = std::env::var_os("AHENO_JOB").is_some();
-    let mut _turn = None;
-    if !nested {
-        let slots = if mode::strict() { 1 } else { slots };
-        let mut told = false;
-        let mut tell = |why: &str| {
-            if !told {
-                eprintln!("aheno: waiting, {why}");
-                told = true;
-            }
-        };
-        let line = loop {
-            match try_lock("line")? {
-                Some(f) => break f,
-                None => tell("other jobs are ahead"),
-            }
-            thread::sleep(Duration::from_millis(100));
-        };
-        _turn = loop {
-            match free_slot(slots)? {
-                Some(f) => break Some(f),
-                None => tell(&format!("{slots} heavy job(s) already running")),
-            }
-            thread::sleep(Duration::from_millis(100));
-        };
-        let since = Instant::now();
-        // Heat can last for hours, so it never holds a job back. Low memory passes.
-        // In strict mode everything counts, for as long as it lasts.
-        while let Some(state) = mode::no_room() {
-            let strict = mode::strict();
-            if !strict && since.elapsed() >= max_wait {
-                break;
-            }
-            tell(&if strict { format!("strict mode: {}", state.why) } else { "your Mac is almost out of memory".into() });
-            thread::sleep(Duration::from_millis(500));
-        }
-        drop(line);
-    }
+    // Without a place to write, for example on a full disk, nobody can take turns.
+    // The command matters more.
+    let _turn = match nested {
+        true => None,
+        false => turn(slots, max_wait).unwrap_or_else(|e| {
+            eprintln!("aheno: not waiting for a turn: {}: {e}", crate::home().display());
+            None
+        }),
+    };
     let child = match Command::new(&cmd[0]).args(&cmd[1..]).env("AHENO_JOB", "1").spawn() {
         Ok(c) => c,
         Err(e) => {

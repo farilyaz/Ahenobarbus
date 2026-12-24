@@ -11,7 +11,7 @@ On a small Mac, macOS can report a memory "warning" while everything feels fine,
 | The Mac is full and struggles while you are using it | Moves busy agent jobs to the slower cores at once, all but the oldest. That one follows after 4 seconds if the fast cores are still full |
 | The fast cores were busy for long (about 20 seconds or more) | Moves busy agent jobs to the efficient cores, newest first, one every 5 seconds or so. Gives them back one by one after a rest |
 | macOS reports extra heat | Moves every busy agent job except the oldest to the slower, cooler cores |
-| macOS reports that it is hot | Moves the oldest there too, then pauses the newest, one at a time |
+| macOS reports that it is hot | Moves the oldest there too. Only on Intel Macs, which have no cooler cores, or when a Mac is close to shutting down from heat, it then pauses the newest, one at a time |
 | Still hot, with nothing left to hold back | Writes in the log which app uses the most CPU |
 | Less than 25% of memory is free | Slows the newest busy job, so that older ones can finish and free theirs |
 | 15% or less of memory is free | Pauses the newest job |

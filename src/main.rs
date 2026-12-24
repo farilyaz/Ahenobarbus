@@ -231,7 +231,9 @@ fn main() {
         }
         Some("check") => {
             let mut json = false;
-            options(rest, &["--json"], &mut |_, _| json = true);
+            if let Some(extra) = options(rest, &["--json"], &mut |_, _| json = true).first() {
+                fail(&format!("unexpected {extra}. Try: aheno check, or aheno check --json"));
+            }
             std::process::exit(check::run(json));
         }
         Some("setup") => {

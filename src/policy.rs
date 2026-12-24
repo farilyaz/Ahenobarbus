@@ -272,9 +272,11 @@ pub struct Job {
     pub unattended: bool,
     /// Holds enough memory that pausing it helps when memory runs out.
     pub big: bool,
-    /// On the slower cores because you are using the Mac. It stays there for as long
-    /// as you do, whatever else is wrong.
+    /// Belongs on the slower cores for now, whatever else is wrong: you are using the
+    /// Mac, or it is hot.
     pub behind: bool,
+    /// Runs where it makes very little heat, so pausing it would cool nothing.
+    pub cool: bool,
     /// An app you allowed us to pause. Only low memory touches it.
     pub app: bool,
 }
@@ -352,7 +354,7 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     if danger {
         // Pausing something idle would not cool anything.
         let helps = |j: &Job| match state.cause {
-            Cause::Heat => (j.hungry || j.slowed_for.is_some()) && !j.local,
+            Cause::Heat => (j.hungry || j.slowed_for.is_some()) && !j.local && !j.cool,
             Cause::Memory => j.big,
             _ => true,
         };
@@ -412,6 +414,7 @@ mod tests {
             unattended: false,
             big: true,
             behind: false,
+            cool: false,
             app: false,
         }
     }
@@ -447,6 +450,14 @@ mod tests {
         assert_eq!(decide(v(1, 80, 1), &[job(1, None), restored], MAX), Action::Wait, "not slowed again yet");
         assert_eq!(decide(full(), &[slowed(1)], MAX), Action::Restore(id(1)), "nobody is there, so it should finish");
         assert_eq!(decide(full(), &[Job { behind: true, ..slowed(1) }], MAX), Action::Wait);
+    }
+    #[test]
+    fn heat_does_not_pause_what_is_cool_already() {
+        let cool = |n| Job { cool: true, behind: true, ..slowed(n) };
+        assert_eq!(decide(v(1, 80, 2), &[slowed(1), slowed(2)], MAX), Action::Pause(id(2)));
+        assert_eq!(decide(v(1, 80, 2), &[cool(1), cool(2)], MAX), Action::Wait);
+        assert_eq!(decide(full(), &[cool(1), job(2, None)], MAX), Action::Pause(id(2)), "low memory still does");
+        assert_eq!(decide(full(), &[cool(1)], MAX), Action::Wait, "and does not speed up jobs on a hot Mac");
     }
     #[test]
     fn what_you_use_goes_first() {
