@@ -32,6 +32,8 @@ There is no kernel extension, which would need weaker security settings and coul
 
 Jobs that nobody waits for, because their agent has ended and they have no terminal, count as agents' jobs. If memory is short they may pause for up to 7.5 minutes instead of 90 seconds, because changing turns often moves gigabytes to the disk and back.
 
+A paused job comes back when there is room for the memory it needs back, or when its time is up. Big ones come back one after the other, 10 seconds apart. One big job always keeps running, so that something finishes, unless memory gets critical.
+
 ### Staying cool
 
 macOS only says that a Mac is warm once it already is. So ahenobarbus watches the fast cores, which make nearly all of the heat. Short bursts are free. If they stay busy, it eases jobs until they are not.
@@ -81,7 +83,7 @@ It never touches:
 - anything you list in `~/.aheno/protect`, one name per line, such as `server.py`, with everything it started
 - the oldest heavy job, so work always moves forward. It is never paused, only moved to the cooler cores while the Mac is hot
 
-Nothing is ever killed. A paused job continues exactly where it stopped. No job that someone waits for is paused for more than 90 seconds at once, unless you change that or use strict mode. A slowed job that gets almost nothing done for 15 seconds, because other programs fill the slower cores, goes back to full speed for at least 30.
+Nothing is ever killed. A paused job continues exactly where it stopped. No job that someone waits for is paused for more than 90 seconds at once, plus 10 for each big job that comes back before it, unless you change that or use strict mode. A slowed job that gets almost nothing done for 15 seconds, because other programs fill the slower cores, goes back to full speed for at least 30.
 
 **If ahenobarbus crashes, your jobs resume.** A small helper process watches the guard. If the guard dies, even from `kill -9`, the helper undoes everything. The tests check this.
 

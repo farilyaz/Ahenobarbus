@@ -323,6 +323,7 @@ mod tests {
                         stopped: false,
                         slowed: false,
                         tty: true,
+                        away: 0,
                         mem: 10,
                         cpu_ns: 1,
                     },

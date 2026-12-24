@@ -55,12 +55,17 @@ pub const PAUSE_BELOW: i32 = 15;
 
 /// macOS reports memory "warning" (level 2) for hours on a small Mac that feels
 /// fine, so that level alone never counts as danger.
+/// Less than this comes back in no time.
+pub const LITTLE: u64 = 64 << 20;
+const CRITICAL: &str = "memory pressure is critical";
+const RUNNING_OUT: &str = "memory is running out";
+
 pub fn assess(v: Vitals, swap_growth: u64, pause_below: i32) -> State {
     let s = |health, cause, why| State { health, cause, why };
     if v.level >= 4 {
-        s(Health::Danger, Cause::Memory, "memory pressure is critical")
+        s(Health::Danger, Cause::Memory, CRITICAL)
     } else if v.free_pct <= pause_below {
-        s(Health::Danger, Cause::Memory, "memory is running out")
+        s(Health::Danger, Cause::Memory, RUNNING_OUT)
     } else if v.level >= 2 && swap_growth >= FAST_SWAP {
         s(Health::Danger, Cause::Memory, "swap is growing fast")
     } else if v.disk_mb < SMALL_DISK && swap_growth >= 64 << 20 {
@@ -253,10 +258,34 @@ impl Budget {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// It needs almost nothing back.
+    Free,
+    Fits,
+    Short,
+}
+impl Room {
+    /// In bytes. `away` is what the job needs back, `free` what the Mac has.
+    pub fn of(away: u64, free: u64, ram: u64, pause_below: i32) -> Self {
+        if away < LITTLE {
+            Room::Free
+        } else if free.saturating_sub(away) >= ram / 100 * pause_below.max(0) as u64 {
+            Room::Fits
+        } else {
+            Room::Short
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Job {
     pub id: Id,
     pub paused_for: Option<Duration>,
+    /// While paused: is there room for the memory it needs back?
+    pub room: Room,
+    /// A big one that continued a moment ago, and is still getting its memory back.
+    pub settling: bool,
     /// Recently resumed, so leave it alone for a while.
     pub grace: bool,
     /// Recently got its full speed back, so do not slow it again yet. Pausing it is fine.
@@ -294,21 +323,26 @@ pub enum Action {
 /// Mac a slowed job can almost stop, and if every job were slowed none would
 /// finish and free its memory. No job is held back longer than `max_pause` at once.
 pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
-    let oldest = jobs.iter().filter(|j| j.paused_for.is_none()).min_by_key(|j| (j.local, j.id.start));
-    // Yours come back first.
-    let next_back = jobs.iter().filter(|j| j.paused_for.is_some()).min_by_key(|j| (!j.local, j.id.start));
+    // When memory is short, that is a big one: a small job in its place would come and go,
+    // and the big one with it. Only when it gets critical may the last big one pause too.
+    let short = state.cause == Cause::Memory && ![CRITICAL, RUNNING_OUT].contains(&state.why);
+    let oldest = jobs.iter().filter(|j| j.paused_for.is_none()).min_by_key(|j| (short && !j.big, j.local, j.id.start));
+    let paused = || jobs.iter().filter(|j| j.paused_for.is_some());
+    // Several big jobs at once would only push each other back to the disk.
+    let settling = jobs.iter().any(|j| j.settling);
+    let turn = |j: &&Job| j.room == Room::Free || !settling;
     // Agents give up on a command after a while. Without one waiting, long turns are
     // better: every change of turns moves gigabytes between memory and disk.
     let longest = |j: &Job| if j.unattended { max_pause * 5 } else { max_pause };
     let calm = state.health == Health::Calm;
     let danger = state.health == Health::Danger;
-    if let Some(job) = next_back {
-        if calm || oldest.is_none() {
-            return Action::Resume(job.id);
-        }
-        if let Some(late) = jobs.iter().find(|j| j.paused_for.is_some_and(|d| d >= longest(j))) {
-            return Action::Resume(late.id);
-        }
+    // Yours come back first.
+    let fits = |j: &&Job| oldest.is_none() || (calm && j.room != Room::Short && turn(j));
+    if let Some(job) = paused().filter(fits).min_by_key(|j| (!j.local, j.id.start)) {
+        return Action::Resume(job.id);
+    }
+    if let Some(late) = paused().filter(|j| j.paused_for >= Some(longest(j)) && turn(j)).max_by_key(|j| j.paused_for) {
+        return Action::Resume(late.id);
     }
     if calm {
         let slowed = jobs.iter().filter(|j| j.slowed_for.is_some()).min_by_key(|j| j.id.start);
@@ -413,6 +447,8 @@ mod tests {
         Job {
             id: id(n),
             paused_for: paused.map(Duration::from_secs),
+            room: Room::Free,
+            settling: false,
             grace: false,
             restored: false,
             slowed_for: None,
@@ -458,6 +494,94 @@ mod tests {
         assert_eq!(decide(v(1, 80, 1), &[job(1, None), restored], MAX), Action::Wait, "not slowed again yet");
         assert_eq!(decide(full(), &[slowed(1)], MAX), Action::Restore(id(1)), "nobody is there, so it should finish");
         assert_eq!(decide(full(), &[Job { behind: true, ..slowed(1) }], MAX), Action::Wait);
+    }
+    #[test]
+    fn a_big_job_comes_back_when_it_fits_and_not_with_others() {
+        let held = |n, room| Job { room, ..job(n, Some(20)) };
+        assert_eq!(decide(calm(), &[job(1, None), held(2, Room::Fits)], MAX), Action::Resume(id(2)));
+        assert_eq!(decide(calm(), &[job(1, None), held(2, Room::Short)], MAX), Action::Wait);
+        assert_eq!(decide(calm(), &[held(2, Room::Short)], MAX), Action::Resume(id(2)), "one always goes on");
+        assert_eq!(decide(calm(), &[job(1, None), held(2, Room::Short), held(3, Room::Free)], MAX), Action::Resume(id(3)));
+        let late = Job { paused_for: Some(MAX), ..held(2, Room::Short) };
+        assert_eq!(decide(full(), &[job(1, None), late.clone()], MAX), Action::Resume(id(2)), "agents would give up on it");
+        let settling = Job { settling: true, grace: true, ..job(1, None) };
+        assert_eq!(decide(full(), &[settling.clone(), late], MAX), Action::Wait);
+        assert_eq!(decide(calm(), &[settling.clone(), held(2, Room::Fits)], MAX), Action::Wait);
+        assert_eq!(decide(calm(), &[settling, held(3, Room::Free)], MAX), Action::Resume(id(3)));
+        let of = |away: u64, free: u64| Room::of(away << 20, free << 20, 8 << 30, 15);
+        assert_eq!((of(10, 0), of(900, 2300), of(1600, 2300)), (Room::Free, Room::Fits, Room::Short));
+    }
+    #[test]
+    fn a_small_job_does_not_take_the_place_of_the_last_big_one() {
+        let swapping = State { health: Health::Danger, cause: Cause::Memory, why: "the Mac keeps moving memory to the disk" };
+        let jobs = [Job { big: false, ..job(1, None) }, job(2, None)];
+        assert_eq!(decide(swapping, &jobs, MAX), Action::Wait);
+        assert_eq!(decide(full(), &jobs, MAX), Action::Pause(id(2)), "critical is different");
+    }
+    /// A Mac with room for 4 GB of jobs that each use all their memory all the time.
+    /// Returns the seconds of work done, and the GB moved to and from the disk.
+    fn replay(sizes: &[f64], by_size: bool) -> (u32, f64) {
+        const ROOM: f64 = 4000.0;
+        let n = sizes.len();
+        let (mut here, mut paused, mut back) = (vec![0.0; n], vec![None; n], vec![None::<u32>; n]);
+        let (mut work, mut moved, mut calm_for, mut quiet) = (0, 0.0, 0, 0);
+        let mut swapping = Swapping::default();
+        for now in 0..1200 {
+            let mut speed = 0.0;
+            for i in (0..n).filter(|i| paused[*i].is_none()).collect::<Vec<_>>() {
+                let want = (sizes[i] - here[i]).min(500.0);
+                let mut full: f64 = here.iter().sum::<f64>() + want - ROOM;
+                // Memory of paused jobs goes first, then that of the others.
+                let mut others: Vec<usize> = (0..n).filter(|o| *o != i).collect();
+                others.sort_by_key(|o| paused[*o].is_none());
+                for o in others {
+                    let out = here[o].min(full.max(0.0));
+                    here[o] -= out;
+                    full -= out;
+                    speed += out;
+                }
+                here[i] += want;
+                speed += want;
+                work += (here[i] >= sizes[i] * 0.95) as u32;
+            }
+            moved += speed / 1000.0;
+            let state = swapping.state(speed as u64).unwrap_or(calm());
+            calm_for = if state.health == Health::Calm { calm_for + 1 } else { 0 };
+            if now < quiet || (state.health == Health::Calm && calm_for < 10) {
+                continue;
+            }
+            let free = ROOM - (0..n).filter(|i| paused[*i].is_none()).map(|i| sizes[i]).sum::<f64>();
+            let jobs: Vec<Job> = (0..n)
+                .map(|i| Job {
+                    hungry: false,
+                    grace: back[i].is_some_and(|t| now - t < 30),
+                    settling: by_size && back[i].is_some_and(|t| now - t < 10),
+                    room: if !by_size || sizes[i] - here[i] < 64.0 {
+                        Room::Free
+                    } else if free >= sizes[i] {
+                        Room::Fits
+                    } else {
+                        Room::Short
+                    },
+                    ..job(i as u64, paused[i].map(|t: u32| (now - t) as u64))
+                })
+                .collect();
+            match decide(state, &jobs, MAX) {
+                Action::Pause(j) => paused[j.start as usize] = Some(now),
+                Action::Resume(j) => (paused[j.start as usize], back[j.start as usize]) = (None, Some(now)),
+                _ => continue,
+            }
+            quiet = now + 3;
+        }
+        (work, moved)
+    }
+    #[test]
+    fn turns_by_size_move_less_memory_and_get_more_done() {
+        for sizes in [&[2000.0, 1600.0, 1700.0, 700.0][..], &[1900.0, 1900.0, 1900.0], &[500.0, 3000.0, 600.0, 700.0]] {
+            let (old, new) = (replay(sizes, false), replay(sizes, true));
+            assert!(new.0 >= old.0 && new.1 < old.1 * 0.6, "{sizes:?}: {old:?} {new:?}");
+            println!("{sizes:?}: before {} s of work, {:.0} GB moved; now {} s, {:.0} GB", old.0, old.1, new.0, new.1);
+        }
     }
     #[test]
     fn the_last_job_runs_on_purpose_and_the_log_says_so() {

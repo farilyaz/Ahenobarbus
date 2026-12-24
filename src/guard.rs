@@ -7,7 +7,7 @@ use crate::{
     lists,
     mac::{self, Id},
     mode,
-    policy::{self, Action, Budget, Cause, Health, Job, State},
+    policy::{self, Action, Budget, Cause, Health, Job, Room, State},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -42,6 +42,12 @@ struct Held {
     unattended: bool,
     members: Vec<Id>,
     since: Instant,
+}
+impl Held {
+    /// Memory that has to come back before it can really go on.
+    fn away(&self, table: &Table) -> u64 {
+        self.members.iter().filter_map(|id| table.get(&id.pid)).map(|p| p.away).sum()
+    }
 }
 
 const GRACE: Duration = Duration::from_secs(30);
@@ -264,6 +270,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut late = Duration::ZERO;
     let mut strict = false;
     let mut last_health = None;
+    let mut settling: Option<(Id, Instant)> = None;
+    let ram = mac::ram();
     let mut said: HashMap<&str, Instant> = HashMap::new();
     let mut settled_at = Instant::now();
     let mut last_look = Instant::now();
@@ -426,6 +434,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 list.push(Job {
                     id: w.id,
                     paused_for: None,
+                    room: Room::Free,
+                    settling: settling.is_some_and(|(id, at)| id == w.id && at.elapsed() < tick * SETTLE),
                     grace,
                     restored: restored.contains_key(&w.id),
                     slowed_for,
@@ -496,6 +506,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         list.extend(t.held.iter().map(|(id, h)| Job {
             id: *id,
             paused_for: Some(h.since.elapsed()),
+            room: Room::of(h.away(&table), ram / 100 * vitals.free_pct.max(0) as u64, ram, o.pause_below),
+            settling: false,
             grace: false,
             restored: false,
             slowed_for: t.slowed.get(id).map(|s| s.since.elapsed()),
@@ -633,6 +645,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     let h = t.held.remove(&id).expect("came from this list");
                     say(&format!("resumed {} after {}s", h.name, h.since.elapsed().as_secs()));
                     recent.insert(id, Instant::now());
+                    if h.away(&table) >= policy::LITTLE {
+                        settling = Some((id, Instant::now()));
+                    }
                     resume(&h, keeper)?;
                     steps = 0;
                 }

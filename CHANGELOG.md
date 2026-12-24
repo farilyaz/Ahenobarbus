@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Jobs take turns by what fits in memory: a paused job continues when there is room for the memory it needs back, or when its time is up, and big ones one after the other. In a replay of three overloaded Macs this moves 59 to 71% less memory to and from the disk
+- A small job no longer takes the place of the last big one, which made that one pause and continue every few seconds
 - Setup is one question. The installer asks it, turns protection on and connects your agents
 - `aheno help` shows the four commands you need. `aheno help all` shows the rest
 - Heat no longer pauses jobs that already run on the slower cores, as that cools almost nothing. Only Intel Macs, and Macs close to shutting down, still do that

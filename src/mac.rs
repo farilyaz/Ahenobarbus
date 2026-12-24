@@ -45,6 +45,8 @@ pub struct Proc {
     pub tty: bool,
     /// Physical footprint in bytes, the number Activity Monitor shows.
     pub mem: u64,
+    /// How much of it was compressed or moved to the disk, and has to come back.
+    pub away: u64,
     /// Total CPU time used so far, in nanoseconds.
     pub cpu_ns: u64,
 }
@@ -250,7 +252,7 @@ pub fn id_of(pid: i32) -> Option<Id> {
     None
 }
 
-fn usage(pid: i32) -> (u64, u64) {
+fn usage(pid: i32) -> (u64, u64, u64) {
     static SCALE: OnceLock<(u64, u64)> = OnceLock::new();
     let (numer, denom) = *SCALE.get_or_init(|| {
         let mut t = Timebase { numer: 1, denom: 1 };
@@ -260,12 +262,12 @@ fn usage(pid: i32) -> (u64, u64) {
     let mut r = mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
     let rc = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, r.as_mut_ptr().cast()) };
     if rc != 0 {
-        return (0, 0);
+        return (0, 0, 0);
     }
     let r = unsafe { r.assume_init() };
     // Finished children count too, or a job made of many short commands looks idle.
     let time = r.ri_user_time + r.ri_system_time + r.ri_child_user_time + r.ri_child_system_time;
-    (r.ri_phys_footprint, time * numer / denom)
+    (r.ri_phys_footprint, r.ri_phys_footprint.saturating_sub(r.ri_resident_size), time * numer / denom)
 }
 
 /// Local time, for the history file.
@@ -297,7 +299,7 @@ pub fn processes() -> HashMap<i32, Proc> {
         if name.is_empty() {
             name = text(&b.pbi_comm);
         }
-        let (mem, cpu_ns) = usage(pid);
+        let (mem, away, cpu_ns) = usage(pid);
         out.insert(
             pid,
             Proc {
@@ -309,6 +311,7 @@ pub fn processes() -> HashMap<i32, Proc> {
                 slowed: b.pbi_flags & SLOWED_FLAG != 0,
                 tty: b.e_tdev != u32::MAX && b.e_tdev != 0,
                 mem,
+                away,
                 cpu_ns,
             },
         );
