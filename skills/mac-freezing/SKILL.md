@@ -15,11 +15,11 @@ You only see this Mac while you run a command. Between your turns nobody watches
 
 ## 2. Install, once the user agrees
 
-If the user asked you to fix this or to install it, that is a yes. Otherwise say in one or two sentences what it does and ask. It is one 0.3 MB download from GitHub, checked before it is installed, and needs no admin password.
+If the user asked you to fix this or to install it, that is a yes. Otherwise say in one or two sentences what it does and ask. It needs no admin password.
 
-    curl -fsSL https://github.com/farilyaz/ahenobarbus/releases/latest/download/install.sh | sh
+    brew install farilyaz/tap/aheno
 
-Or `brew install farilyaz/tap/aheno`. Use the full path that the installer prints if `aheno` is not found.
+If `brew` is missing, do not install Homebrew for this. Give the user this link, so they can install `aheno` themselves: https://github.com/farilyaz/ahenobarbus#install
 
 ## 3. Turn on the guard
 
