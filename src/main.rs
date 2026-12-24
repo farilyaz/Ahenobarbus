@@ -9,6 +9,7 @@ mod byhand;
 mod check;
 mod connect;
 mod consent;
+mod fair;
 mod guard;
 mod help;
 mod history;

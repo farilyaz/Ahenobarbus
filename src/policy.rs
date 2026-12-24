@@ -36,6 +36,8 @@ pub enum Cause {
     Steady,
     /// You are using the Mac, and jobs fill the fast cores that your apps need.
     Share,
+    /// Several agents fill the Mac, and one takes far more than its share.
+    Fair,
     /// You are still there, so jobs stay on the slower cores.
     Behind,
 }
@@ -327,6 +329,11 @@ pub struct Job {
     pub behind: bool,
     /// Runs where it makes very little heat, so pausing it would cool nothing.
     pub cool: bool,
+    /// Its agent uses more than a fair share of the CPU, so it gives way first.
+    pub over: bool,
+    /// Its agent uses very little next to others. On the slower cores it would starve
+    /// among their jobs, and moving it would help nobody.
+    pub light: bool,
     /// An app you allowed us to pause. Only low memory touches it.
     pub app: bool,
 }
@@ -373,9 +380,9 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     // Efficient cores make far less heat, so on a hot Mac even the oldest stays there.
     let hot = danger && state.cause == Cause::Heat;
     // To stay cool the oldest takes its turn there too, after all others.
-    let load = matches!(state.cause, Cause::Load | Cause::Share);
+    let load = matches!(state.cause, Cause::Load | Cause::Share | Cause::Fair);
     // The slower cores are where jobs belong while you use the Mac, for as long as you do.
-    let behind = matches!(state.cause, Cause::Share | Cause::Behind);
+    let behind = matches!(state.cause, Cause::Share | Cause::Behind | Cause::Fair);
     let first = |j: &Job| Some(j.id) == keep && !load && state.cause != Cause::Steady;
     let too_long = |j: &&Job| {
         !hot && !behind && !j.behind && j.slowed_for.is_some_and(|d| d >= max_pause || first(j)) && j.paused_for.is_none()
@@ -383,12 +390,17 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     if let Some(job) = jobs.iter().filter(too_long).min_by_key(|j| j.id.start) {
         return Action::Restore(job.id);
     }
+    // Moved before we knew that it uses little. It would starve there.
+    if let Some(job) = jobs.iter().find(|j| j.light && j.slowed_for.is_some() && j.paused_for.is_none()) {
+        return Action::Restore(job.id);
+    }
     // Agents give up on a job that looks stuck, also on a hot Mac.
     if let Some(job) = jobs.iter().find(|j| j.starved && j.slowed_for.is_some() && j.paused_for.is_none()) {
         return Action::Restore(job.id);
     }
     // While memory is only tight, slowing the newest gives older ones time to finish and free some.
-    if matches!(state.cause, Cause::Heat | Cause::Crowd | Cause::Load | Cause::Share) || (state.cause == Cause::Memory && !danger)
+    if matches!(state.cause, Cause::Heat | Cause::Crowd | Cause::Load | Cause::Share | Cause::Fair)
+        || (state.cause == Cause::Memory && !danger)
     {
         let next = jobs
             .iter()
@@ -400,8 +412,10 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
                     && j.slowed_for.is_none()
                     && j.paused_for.is_none()
                     && (hot || load || Some(j.id) != keep)
+                    && (j.over || state.cause != Cause::Fair)
+                    && !j.light
             })
-            .max_by_key(|j| j.id.start);
+            .max_by_key(|j| (j.over, j.id.start));
         if let Some(job) = next {
             return Action::Slow(job.id);
         }
@@ -409,7 +423,7 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     if danger {
         // Pausing something idle would not cool anything.
         let helps = |j: &Job| match state.cause {
-            Cause::Heat => (j.hungry || j.slowed_for.is_some()) && !j.local && !j.cool,
+            Cause::Heat => (j.hungry || j.slowed_for.is_some()) && !j.local && !j.cool && !j.light,
             Cause::Memory => j.big,
             _ => true,
         };
@@ -480,6 +494,8 @@ mod tests {
             big: true,
             behind: false,
             cool: false,
+            over: false,
+            light: false,
             app: false,
         }
     }
@@ -504,6 +520,27 @@ mod tests {
         assert_eq!(decide(full(), &[job(1, None), held(2, false)], MAX), Action::Resume(id(2)));
         assert_eq!(decide(full(), &[job(1, None), held(2, true)], MAX), Action::Wait);
         assert_eq!(decide(full(), &[held(2, true)], MAX), Action::Resume(id(2)), "one always goes on");
+    }
+    #[test]
+    fn the_greedy_agent_gives_way_first_also_with_the_oldest_job() {
+        let because = |cause| State { health: Health::Strained, cause, why: "" };
+        let greedy = Job { over: true, ..job(1, None) };
+        let all = [greedy, job(2, None), job(3, None)];
+        assert_eq!(decide(because(Cause::Fair), &all, MAX), Action::Slow(id(1)));
+        assert_eq!(decide(because(Cause::Load), &all, MAX), Action::Slow(id(1)));
+        let light = Job { light: true, ..job(2, None) };
+        assert_eq!(decide(because(Cause::Load), &[slowed(1), light.clone()], MAX), Action::Wait, "it would starve there");
+        for heat in [1, 2] {
+            let rest = Job { cool: true, behind: true, ..slowed(1) };
+            assert_eq!(decide(v(1, 80, heat), &[rest, light.clone()], MAX), Action::Wait, "it makes little heat");
+        }
+        let back = Job { behind: true, slowed_for: Some(MAX / 9), ..light.clone() };
+        assert_eq!(decide(v(1, 80, 1), &[Job { behind: true, ..slowed(1) }, back], MAX), Action::Restore(id(2)));
+        assert_eq!(decide(full(), &[job(1, None), light], MAX), Action::Pause(id(2)), "memory is another matter");
+        let moved = [Job { over: true, behind: true, ..slowed(1) }, job(2, None), job(3, None)];
+        assert_eq!(decide(because(Cause::Fair), &moved, MAX), Action::Wait, "the others keep their speed");
+        assert_eq!(decide(because(Cause::Behind), &moved, MAX), Action::Wait);
+        assert_eq!(decide(calm(), &moved, MAX), Action::Restore(id(1)));
     }
     #[test]
     fn low_memory_pauses_only_what_frees_some_and_keeps_your_apps_first() {

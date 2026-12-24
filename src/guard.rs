@@ -3,6 +3,7 @@ use crate::{
     agents::{self, App},
     alert::Alerts,
     byhand,
+    fair::{Fair, Use},
     jobs::{self, Table, Work},
     keeper::Keeper,
     lists,
@@ -281,6 +282,10 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     // The oldest job moves only if moving the others was not enough.
     // Whether each of the last eight looks came late.
     let mut naps = 0u8;
+    // CPU time that the jobs of each agent used since the last check.
+    let (mut fair, mut even, mut by_agent) =
+        (Fair::new(cores.len(), mac::fast_cores()), None::<State>, HashMap::<Id, (u64, u64)>::new());
+    let mut evened: Option<Instant> = None;
     let mut others_moved = Instant::now();
     let mut late = Duration::ZERO;
     let mut strict = false;
@@ -357,16 +362,20 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         }
         // Before it gets warm, or while it is only that.
         let prevent = now.health == Health::Calm || (now.health == Health::Strained && now.cause == Cause::Heat);
+        let load = budget.state(!t.slowed.is_empty()).filter(|_| !strict && prevent);
+        let yours = share.filter(|_| !strict && now.health != Health::Danger);
+        let evenly = even.filter(|_| !strict && now.health == Health::Calm);
         let state = if now.health == Health::Calm && crowded && over_cap {
             State { health: Health::Strained, cause: Cause::Crowd, why: "too many agents at once" }
-        } else if let Some(share) = share.filter(|_| !strict && now.health != Health::Danger) {
-            share
-        } else if let Some(load) = budget.state(!t.slowed.is_empty()).filter(|_| !strict && prevent) {
-            load
-        } else if now.health == Health::Calm && Instant::now() < settled_at {
-            State { health: Health::Strained, cause: Cause::Nothing, why: "settling down" }
         } else {
-            now
+            // First what has to move, and then what may stay where it is.
+            let moving = yours.filter(|s| s.cause == Cause::Share);
+            let moving = moving.or(load.filter(|l| l.cause == Cause::Load)).or(evenly.filter(|f| f.cause == Cause::Fair));
+            moving.or(yours).or(load).or(evenly).unwrap_or(if now.health == Health::Calm && Instant::now() < settled_at {
+                State { health: Health::Strained, cause: Cause::Nothing, why: "settling down" }
+            } else {
+                now
+            })
         };
 
         let table = agents::processes();
@@ -471,9 +480,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             runs
         });
         // Reasons can change every second. A hot Mac stays hot while memory is the bigger problem.
-        let behind = !strict && (share.is_some() || vitals.thermal >= 2);
+        let behind = !strict && (share.is_some() || even.is_some() || vitals.thermal >= 2);
         let mut busiest: Option<(u64, &str)> = None;
-        let mut now_cpu = HashMap::new();
+        let (mut now_cpu, mut percents) = (HashMap::new(), HashMap::<Id, u64>::new());
         let mut list: Vec<Job> = vec![];
         theirs.retain(|_, at| at.elapsed() < GRACE * 2);
         for w in &work {
@@ -488,6 +497,12 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             let used = cpu.get(&w.id).map_or(0, |before| w.cpu_ns.saturating_sub(*before));
             now_cpu.insert(w.id, w.cpu_ns);
             let percent = used * 100 / elapsed;
+            percents.insert(w.id, percent);
+            if !w.local {
+                let (all, full_speed) = by_agent.entry(w.owner).or_default();
+                *all += used;
+                *full_speed += if t.slowed.contains_key(&w.id) { 0 } else { used };
+            }
             if percent >= 25 && busiest.is_none_or(|(most, _)| percent > most) {
                 busiest = Some((percent, &w.name));
             }
@@ -519,6 +534,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     big: w.mem >> 20 >= o.min_mb,
                     behind,
                     cool: slowed_for.is_some() && mac::has_cool_cores() && vitals.thermal < 3,
+                    over: fair.over(w.owner) && !w.local,
+                    light: fair.light(w.owner) && !w.local && vitals.thermal < 3,
                     app: w.local && agents::app_name(&mac::path(w.id.pid)).is_some(),
                 });
             }
@@ -541,6 +558,11 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 println!("{what}: fast cores {fast}% busy, last touched {untouched:.0}s ago");
             }
             share = next;
+            let whole = (since.as_nanos() as f32 * cores.len().max(1) as f32).max(1.0);
+            let percent = |ns: u64| ns as f32 * 100.0 / whole;
+            let used = by_agent.drain().map(|(id, (all, full))| (id, Use { all: percent(all), full_speed: percent(full) }));
+            let used = used.collect();
+            even = fair.state(total_cpu, &used, untouched, !t.slowed.is_empty());
             let moved = mac::swapped();
             churn = swapping.state(mac::swap_speed(swapped, moved, since));
             swapped = moved;
@@ -586,6 +608,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             big: true,
             behind,
             cool: false,
+            over: false,
+            light: false,
             app: false,
         }));
         recent.retain(|_, at| at.elapsed() < GRACE);
@@ -629,7 +653,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             if state.cause == Cause::Share && action != Action::Slow(oldest) {
                 others_moved = Instant::now();
             }
-            let at_once = matches!(action, Action::Slow(_)) && (strict || matches!(state.cause, Cause::Heat | Cause::Share));
+            let at_once =
+                matches!(action, Action::Slow(_)) && (strict || matches!(state.cause, Cause::Heat | Cause::Share | Cause::Fair));
             if moved && !at_once && !strict {
                 quiet_until = Instant::now() + tick * 3;
                 break;
@@ -656,7 +681,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 }
                 Action::Slow(id) => {
                     let name = label(id).1;
-                    let quiet = matches!(state.cause, Cause::Load | Cause::Share);
+                    let quiet = matches!(state.cause, Cause::Load | Cause::Share | Cause::Fair);
                     slow(id, &name, quiet, &table, t, keeper)?;
                     if !quiet {
                         say(&format!("slowed {name}: {}", state.why));
@@ -667,6 +692,22 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                                 say(&format!("you are using the Mac, so jobs moved to the slower cores, starting with {name}"));
                             }
                             shared = Some(Instant::now());
+                            continue;
+                        }
+                        if state.cause == Cause::Fair {
+                            let owner = |id: Id| work.iter().find(|w| w.id == id).map(|w| w.owner);
+                            if let Some(agent) = owner(id) {
+                                let percent = percents.get(&id).map_or(0, |p| *p) as f32 / cores.len().max(1) as f32;
+                                let over = fair.moved(agent, percent);
+                                list.iter_mut().filter(|j| owner(j.id) == Some(agent)).for_each(|j| j.over = over);
+                            }
+                            if evened.is_none_or(|at| at.elapsed() > tick * 600) {
+                                let (n, limit) = (fair.working(), fair.limit);
+                                say(&format!(
+                                    "{n} agents share the CPU, up to {limit:.0}% each, so {name} moved to the slower cores"
+                                ));
+                            }
+                            evened = Some(Instant::now());
                             continue;
                         }
                         if eased.is_none_or(|at| at.elapsed() > tick * 600) {

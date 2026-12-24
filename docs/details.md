@@ -34,6 +34,12 @@ Jobs that nobody waits for, because their agent has ended and they have no termi
 
 A paused job comes back when there is room for the memory it needs back, or when its time is up. Big ones come back one after the other, 10 seconds apart. One big job always keeps running, so that something finishes, unless memory gets critical.
 
+### A fair share for every agent
+
+When two or more agents fill the Mac while you use it, each one gets a share. 20% stays free, what your own apps use is taken off, and the rest is divided. With 20% in other apps and five busy agents that is 12% each. An agent that needs less leaves the rest to the others, and an agent may always keep one core busy.
+
+macOS has no way to give a program a fixed percentage. So when an agent takes clearly more than its share, some of its jobs move to the slower cores, only as many as it takes. They come back when the others are done or there is room. An agent that uses less than half of an even share is never moved, unless the Mac is close to shutting down from heat. One agent alone may use the whole Mac, until that would make it warm.
+
 ### Staying cool
 
 macOS only says that a Mac is warm once it already is. So ahenobarbus watches the fast cores, which make nearly all of the heat. Short bursts are free. If they stay busy, it eases jobs until they are not.
@@ -182,7 +188,7 @@ To watch the real guard hold back three small real jobs, and nothing else, for a
 cargo build --release && scripts/live.py
 ```
 
-`src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/agents.rs` counts agents per app, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/balance.rs` makes agents' heavy commands wait for room, `src/sizes.rs` remembers how much memory they need, `src/connect.rs` connects it to agents, `src/queue.rs` handles `aheno run`, `src/check.rs` answers agents, `src/setup.rs` asks you what to turn on, and `src/mac.rs` talks to macOS.
+`src/policy.rs` holds the decisions, `src/jobs.rs` finds the work, `src/guard.rs` acts on them, `src/fair.rs` gives every agent its share, `src/agents.rs` counts agents per app, `src/login.rs` starts it at login, `src/alert.rs` notifies, `src/ui.rs` and `src/bars.rs` draw the dashboard, `src/keeper.rs` is the safety net, `src/balance.rs` makes agents' heavy commands wait for room, `src/sizes.rs` remembers how much memory they need, `src/connect.rs` connects it to agents, `src/queue.rs` handles `aheno run`, `src/check.rs` answers agents, `src/setup.rs` asks you what to turn on, and `src/mac.rs` talks to macOS.
 
 ## Removing it
 

@@ -23,6 +23,14 @@ struct Lab {
     secs: String,
 }
 
+/// PROC_FLAG_EXT_DARWINBG, read independently of the program under test.
+fn is_slowed(pid: i32) -> bool {
+    let mut b: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&b) as i32;
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut b as *mut libc::proc_bsdinfo).cast(), size) };
+    n == size && b.pbi_flags & 0x10000 != 0
+}
+
 /// `aheno run` with made-up vitals, so the real state of this Mac never matters.
 fn run_in(dir: &PathBuf, vitals: &str) -> Command {
     fs::write(dir.join("vitals"), vitals).unwrap();
@@ -76,13 +84,7 @@ impl Lab {
         sh(&format!("ps -o state= -p {}", self.pid(job))).starts_with('T')
     }
     fn slowed(&self, job: u32) -> bool {
-        // PROC_FLAG_EXT_DARWINBG, read independently of the program under test.
-        let mut b: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of_val(&b) as i32;
-        let n = unsafe {
-            libc::proc_pidinfo(self.pid(job), libc::PROC_PIDTBSDINFO, 0, (&mut b as *mut libc::proc_bsdinfo).cast(), size)
-        };
-        n == size && b.pbi_flags & 0x10000 != 0
+        is_slowed(self.pid(job))
     }
     fn set(&self, vitals: &str) {
         fs::write(self.dir.join("vitals.new"), vitals).unwrap();
@@ -768,6 +770,27 @@ fn a_command_waits_for_the_memory_it_usually_needs() {
     let said = fs::read_to_string(dir.join("said")).unwrap();
     assert!(said.contains("it usually needs"), "{said}");
     assert!(t.elapsed() > Duration::from_secs(2) && t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_greedy_agent_gives_way_and_a_small_one_keeps_its_speed() {
+    let dir = fs::canonicalize(temp("fair")).unwrap();
+    // The CPU is full, nothing else is wrong, and you are there.
+    fs::write(dir.join("vitals"), "1 80 0 0 100 99999 30 0 1").unwrap();
+    let _guard = guard_of(&dir, &["--agents-only", "--max-agents", "99"]);
+    let me = std::process::id();
+    let work = |n: u32| format!("yes {me}work{n} > /dev/null");
+    let _small = agent(&dir, "small", &format!("{} & wait", work(1)));
+    let _greedy = agent(&dir, "greedy", &format!("{} & {} & {} & wait", work(2), work(3), work(4)));
+    let slowed = |n: u32| is_slowed(sh(&format!("pgrep -xf 'yes {me}work{n}'")).trim().parse().unwrap_or(0));
+    wait_for("the greedy one to give way", || (2..=4).any(slowed));
+    for _ in 0..20 {
+        assert!(!slowed(1), "the small one keeps its speed");
+        sleep(Duration::from_millis(50));
+    }
+    let log = fs::read_to_string(dir.join("history.log")).unwrap();
+    assert!(log.contains("2 agents share the CPU"), "{log}");
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -249,15 +249,19 @@ pub fn has_cool_cores() -> bool {
 }
 
 /// Percent of the fast cores, between two readings. Intel Macs have only fast ones.
+/// On Intel all of them are.
+pub fn fast_cores() -> usize {
+    static FAST: OnceLock<usize> = OnceLock::new();
+    *FAST.get_or_init(|| sysctl::<i32>("hw.perflevel0.logicalcpu").unwrap_or(i32::MAX) as usize)
+}
+
 pub fn fast_percent(before: &[[u32; 4]], after: &[[u32; 4]]) -> u32 {
     if let Some(p) = std::env::var_os("AHENO_TEST_VITALS") {
         let text = std::fs::read_to_string(p).unwrap_or_default();
         return text.split_whitespace().nth(6).and_then(|n| n.parse().ok()).unwrap_or(0);
     }
-    static FAST: OnceLock<usize> = OnceLock::new();
-    let fast = *FAST.get_or_init(|| sysctl::<i32>("hw.perflevel0.logicalcpu").unwrap_or(i32::MAX) as usize);
     // macOS lists the efficient cores first.
-    let skip = after.len().saturating_sub(fast);
+    let skip = after.len().saturating_sub(fast_cores());
     let sum =
         |all: &[[u32; 4]]| all.iter().skip(skip).fold([0u32; 4], |s, core| std::array::from_fn(|i| s[i].wrapping_add(core[i])));
     share(sum(before), sum(after))

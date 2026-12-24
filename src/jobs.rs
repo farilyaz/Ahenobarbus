@@ -164,6 +164,8 @@ pub struct Work {
     pub local: bool,
     /// Nobody waits for it, so a pause may last longer.
     pub unattended: bool,
+    /// The agent it belongs to. All jobs without one count as one agent.
+    pub owner: Id,
 }
 
 /// Process id and label of everything macOS runs as a service.
@@ -241,6 +243,18 @@ fn touches(root: i32, all: &[&Proc], t: &Table, safe: &dyn Fn(&Proc) -> bool) ->
     all.iter().copied().chain(above).any(safe)
 }
 
+fn owner(root: i32, t: &Table) -> Id {
+    let up = |p: &&Proc| t.get(&p.ppid);
+    let Some(mut agent) = std::iter::successors(t.get(&root), up).take(64).find(|p| is_agent(p)) else {
+        return Id { pid: 0, start: 0 };
+    };
+    // An agent started by the same program is a helper of that one.
+    while let Some(p) = up(&agent).filter(|p| p.name == agent.name && p.id != agent.id) {
+        agent = p;
+    }
+    agent.id
+}
+
 fn collect(
     t: &Table,
     roots: &HashSet<i32>,
@@ -276,6 +290,7 @@ fn collect(
                 cpu_ns: all.iter().map(|p| p.cpu_ns).sum(),
                 local,
                 unattended: false,
+                owner: owner(*r, t),
             })
         })
         .collect();
@@ -430,6 +445,11 @@ mod tests {
             touches(root, &all, &t, &|p| p.name == "server")
         };
         assert_eq!((safe(4), safe(5), safe(6), safe(7)), (true, true, true, false));
+    }
+    #[test]
+    fn a_job_belongs_to_the_agent_above_it() {
+        let t = table(&[(2, 1, "claude"), (3, 2, "claude"), (4, 3, "zsh"), (5, 4, "cargo"), (6, 1, "zsh"), (7, 6, "cargo")]);
+        assert_eq!((owner(5, &t).pid, owner(7, &t).pid), (2, 0));
     }
     #[test]
     fn anything_under_aheno_run_counts() {

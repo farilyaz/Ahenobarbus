@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Every agent gets a fair share of the CPU, and 20% stays free for you. What one agent does not use goes to the others. When several agents fill the Mac, jobs of the one that takes far more than its share move to the slower cores, only as many as it takes
+- An agent that uses little keeps its speed while others are held back, also on a warm Mac. Before, it could end up on the slower cores among the jobs of a greedy one, and almost stand still
 - The guard needs about half the CPU for each look, because it no longer asks macOS every second for what hardly ever changes. With no agent jobs around it looks only every three seconds
 - The download is 22% smaller, comes over one connection, and tries again when the network drops for a moment
 - On a new Mac the installer adds its folder to your PATH, in one marked line, so `aheno` works in the next window. Before, you had to paste a line yourself
