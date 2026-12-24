@@ -18,7 +18,7 @@ Does your Mac lag, freeze or overheat with several Claude Code or Codex agents? 
 Every agent starts its own builds, tests and scripts, and none of them knows about the others. ahenobarbus is a free macOS CLI that makes them share. The command is `aheno`:
 
 - **You first.** When your Mac struggles while you use it, agents' jobs make room on the fast cores for your browser and apps. They get full speed back when there is room, or when you leave.
-- **Fair shares.** 20% of the CPU stays free for you, and the agents divide the rest. A greedy one cannot slow down the others.
+- **Fair shares.** When several agents fill the Mac while you use it, it aims to keep 20% of the CPU free and divides the rest. The greedy one gives way, not the small one.
 - **Wait.** Heavy commands stand in line until there is room.
 - **Ease.** Long loads move to the cooler cores, one job at a time, before your Mac gets hot.
 - **Pause.** If memory runs out, or macOS keeps moving it to the disk, the newest agent jobs pause, and your own builds only after them. They continue where they stopped.

@@ -36,7 +36,7 @@ A paused job comes back when there is room for the memory it needs back, or when
 
 ### A fair share for every agent
 
-When two or more agents fill the Mac while you use it, each one gets a share. 20% stays free, what your own apps use is taken off, and the rest is divided. With 20% in other apps and five busy agents that is 12% each. An agent that needs less leaves the rest to the others, and an agent may always keep one core busy.
+When two or more agents fill the Mac while you use it, each one gets a share. It aims to keep 20% free, what your own apps use is taken off, and the rest is divided. With 20% in other apps and five busy agents that is 12% each. An agent that needs less leaves the rest to the others, and an agent may always keep one core busy.
 
 macOS has no way to give a program a fixed percentage. So when an agent takes clearly more than its share, some of its jobs move to the slower cores, only as many as it takes. They come back when the others are done or there is room. An agent that uses less than half of an even share is never moved, unless the Mac is close to shutting down from heat. One agent alone may use the whole Mac, until that would make it warm.
 
