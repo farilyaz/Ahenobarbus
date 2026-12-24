@@ -1,19 +1,20 @@
 ---
 name: busy-mac
-description: Find out why a Mac freezes, swaps, runs out of memory or gets hot while AI agents, builds or tests run, and run heavy commands more gently. Use when the user says their Mac hangs, lags or overheats during builds, tests or work with several agents, or when your own builds and tests make this Mac struggle.
+description: Find out why a Mac freezes, runs out of memory or gets hot while AI agents, builds or tests run, and do heavy work more gently. Use when the user says their Mac hangs, lags or overheats during builds, tests or work with several agents, or when your own builds and tests slow this Mac down.
 ---
 
 # Work gently on a busy Mac
 
-Uses only tools that come with macOS. Nothing gets installed.
+Use only what already comes with macOS. If this is not a Mac, stop here.
 
 ## 1. Look before you change anything
 
-- `uname -s` must say `Darwin`. If not, stop here.
-- `sysctl -n kern.memorystatus_level` is the percentage of memory that is free. Under 25 is tight, under 10 is close to freezing.
-- `sysctl -n vm.swapusage` shows how much memory was moved to the disk. A lot of it makes a Mac slow.
-- `pmset -g therm` shows whether the Mac slows itself down because of heat.
-- `ps -axo rss,pcpu,comm | sort -rn | head -15` lists the biggest programs. The first column is memory in KB.
+Read these four things first. Reading them changes nothing.
+
+- **Free memory**, as a percentage. Under 25 is tight. Under 10 is close to freezing.
+- **Swap**, which is memory that was moved to the disk. A lot of it makes a Mac slow.
+- **Heat**, meaning whether macOS reports that it is slowing the Mac down because it is hot.
+- **The biggest programs**, by memory and by processor use.
 
 Tell the user in one or two sentences what the cause is, with the numbers.
 
@@ -25,32 +26,19 @@ Never stop a program or a job that you did not start. Name it, and let the user 
 
 ## 2. Do less at the same time
 
-Start one heavy command at a time, and wait until it is done. If memory is tight, also give it fewer workers. For most tools, half the number of cores (`sysctl -n hw.ncpu`) is a good start:
-
-| Tool | Option |
-| --- | --- |
-| cargo, make | `-j 4` |
-| jest, vitest | `--maxWorkers=4` |
-| playwright | `--workers=2` |
-| pytest with xdist | `-n 4` |
-
-Run only the tests that matter for the change first, and the full set once at the end.
+- Do one heavy job at a time, such as a build or a full test run, and wait until it is done.
+- If memory is tight, give the job fewer workers. Most build and test tools have a setting for that. Half the number of processor cores is a good start.
+- Run only the tests that matter for the change first, and the full set once at the end.
 
 ## 3. Take turns with other agents
 
-Other agents do not know about your builds. If `command -v lockf` finds it, start heavy commands like this:
+Other agents do not know about your builds. If the user works with several at once, offer to take turns with a shared lock file: whoever holds it does heavy work, and the others wait or do something light. macOS has a tool for this that lets go of the lock when the job ends.
 
-    lockf -k -t 300 ~/.heavy-work.lock npm test
-
-Only one command that uses the same file runs at a time, and the others wait. It passes on the exit code of the command. Exit code 75 usually means that it waited 5 minutes and did not start: do something light, then try again. This works only if the other agents use the same line, so offer the user a sentence for their project instructions. Do not change those files without asking.
+It works only if every agent uses the same file, so agree on its name and place with the user. Do not wait longer than five minutes without telling them.
 
 ## 4. Keep the Mac usable
 
-For long work that is not urgent, put `taskpolicy -b` in front:
-
-    taskpolicy -b npm run build
-
-It then runs with low priority, on the slower cores of an Apple silicon Mac. It takes longer, but the apps in front stay quick and the Mac stays cooler.
+Long work that is not urgent can run with background priority, which macOS supports. It takes longer, but the apps in front stay quick and the Mac stays cooler.
 
 ## 5. Check that it helped
 

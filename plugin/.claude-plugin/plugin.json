@@ -1,7 +1,7 @@
 {
   "name": "aheno",
-  "description": "Finds out why your Mac freezes, fills up or gets hot while AI agents, builds or tests run, and has Claude run heavy commands more gently. Installs nothing.",
-  "version": "0.3.1",
+  "description": "Finds out why your Mac freezes, fills up or gets hot while AI agents, builds or tests run, and has Claude do heavy work more gently.",
+  "version": "0.3.2",
   "author": { "name": "farilyaz", "url": "https://github.com/farilyaz" },
   "homepage": "https://aheno.xyz",
   "repository": "https://github.com/farilyaz/ahenobarbus",
