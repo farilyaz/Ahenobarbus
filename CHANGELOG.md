@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- When memory is short, jobs that nobody waits for pause first, and a build that an agent waits for goes on
+- Waiting commands start in the order in which they came
+- A build that just started counts with the memory it will need, so two big ones no longer start into the same free memory
+- Paused jobs stay paused while the guard updates itself. Before, all of them came back at once
+- `aheno log --today` names the commands that usually need the most memory
+- Understands `make -C app`, `cargo --manifest-path`, `npm --prefix` and `pushd`
+- The guard asks less often about programs that do nothing, which are most of them
 - Every agent gets a fair share of the CPU while you use the Mac, and it aims to keep 20% free. What one agent does not use goes to the others. When several agents fill the Mac, jobs of the one that takes far more than its share move to the slower cores, only as many as it takes
 - An agent that uses little keeps its speed while others are held back, also on a warm Mac. Before, it could end up on the slower cores among the jobs of a greedy one, and almost stand still
 - The guard needs about half the CPU for each look, because it no longer asks macOS every second for what hardly ever changes. With no agent jobs around it looks only every three seconds

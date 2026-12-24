@@ -91,6 +91,10 @@ pub fn show(today: bool) {
         let old = fs::read_to_string(crate::home().join("history.old")).unwrap_or_default();
         let all = sentences(&add_up(old.lines().chain(text.lines()).filter(|l| l.starts_with(&day))));
         println!("{}", if all.is_empty() { "A quiet day so far. Nothing had to be held back.".into() } else { all.join("\n") });
+        let big = crate::sizes::biggest(3);
+        if !big.is_empty() {
+            println!("These usually need the most memory: {}.", big.join(", "));
+        }
     } else {
         let lines: Vec<&str> = text.lines().collect();
         if lines.is_empty() {

@@ -100,8 +100,28 @@ fn commands(line: &str) -> Vec<Vec<String>> {
 /// Where the heavy part of a command runs: agents like to write `cd app && cargo test`.
 fn folder(line: &str, start: PathBuf) -> PathBuf {
     let all = commands(line);
+    let at = after_cd(&all, start);
+    match all.iter().find(|c| heavy_words(c).is_some()) {
+        Some(words) => project(words, at),
+        None => at,
+    }
+}
+
+/// `make -C app`, `cargo test --manifest-path app/Cargo.toml`: the folder it works on.
+pub fn project(words: &[String], at: PathBuf) -> PathBuf {
+    let value = |flag: &str| {
+        let i = words.iter().position(|w| w == flag || w.strip_prefix(flag).is_some_and(|r| r.starts_with('=')))?;
+        words[i].split_once('=').map(|(_, v)| v).or(words.get(i + 1).map(String::as_str))
+    };
+    let to = ["-C", "--prefix", "--directory", "--cwd"].iter().find_map(|f| value(f)).map(PathBuf::from);
+    let to = to.or_else(|| Some(PathBuf::from(value("--manifest-path")?).parent()?.to_path_buf()));
+    // `make -C app` has moved there already once it runs.
+    to.and_then(|to| at.join(to).canonicalize().ok()).filter(|p| p.is_dir()).unwrap_or(at)
+}
+
+fn after_cd(all: &[Vec<String>], start: PathBuf) -> PathBuf {
     let before = all.iter().take_while(|c| heavy_words(c).is_none());
-    let at = before.filter(|c| c.len() == 2 && c[0] == "cd").fold(start, |at, c| at.join(&c[1]));
+    let at = before.filter(|c| c.len() == 2 && ["cd", "pushd"].contains(&c[0].as_str())).fold(start, |at, c| at.join(&c[1]));
     at.canonicalize().unwrap_or(at)
 }
 
@@ -186,6 +206,8 @@ struct Running {
     shell: mac::Id,
     cpu_ns: u64,
     stopped: bool,
+    /// Memory that it usually needs and has not taken yet.
+    coming: u64,
 }
 
 struct Scene {
@@ -203,6 +225,16 @@ fn only_waits(shell: &mac::Proc, tree: &[&mac::Proc], now: u64) -> bool {
     let cpu = tree.iter().map(|p| p.cpu_ns / 1000).sum::<u64>();
     // A shell can also do the work itself.
     age > 10_000_000 && cpu < age / 20 && tree.iter().all(|p| p.name == "sleep" || jobs::SHELLS.contains(&p.name.as_str()))
+}
+
+/// Only in its first two minutes. After that it probably needs less than last time.
+fn coming(shell: mac::Id, mem: u64) -> u64 {
+    if now().saturating_sub(shell.start) > 120_000_000 {
+        return 0;
+    }
+    let args = mac::args(shell.pid);
+    let usual = heavy_words(&args).and_then(|n| sizes::expect(&n, &project(&args, mac::folder(shell.pid)?))).unwrap_or(0);
+    usual.saturating_sub(mem)
 }
 
 fn scene() -> Scene {
@@ -223,7 +255,9 @@ fn scene() -> Scene {
                     continue;
                 }
                 let (cpu_ns, stopped) = (parts().map(|k| k.cpu_ns).sum(), parts().any(|k| k.stopped));
-                running.push(Running { agent: a.id.pid, shell: p.id, cpu_ns, stopped });
+                let mem = parts().map(|k| k.mem).sum();
+                let coming = coming(p.id, mem);
+                running.push(Running { agent: a.id.pid, shell: p.id, cpu_ns, stopped, coming });
                 counted.extend(all);
             } else {
                 visit.extend(kids.get(&pid).into_iter().flatten());
@@ -326,6 +360,14 @@ fn starting(granted: &[(u64, i32)], running: &[Running]) -> usize {
     agents.iter().map(missing).sum()
 }
 
+/// What the command that starts right now will need. It is not running yet.
+fn reserved(granted: &[(u64, i32)], running: &[Running]) -> u64 {
+    if starting(granted, running) == 0 {
+        return 0;
+    }
+    fs::read_to_string(crate::home().join("reserved")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)
+}
+
 fn note(pid: u32) -> PathBuf {
     crate::home().join("waiting").join(pid.to_string())
 }
@@ -363,6 +405,9 @@ fn wait_in_line(name: &str, needs: Option<u64>, slots: usize, max: Duration) -> 
     let strict = mode::strict();
     let since = Instant::now();
     let first = scene();
+    let mine = mac::id_of(std::process::id() as i32);
+    // First come, first served. Whoever waits longer goes first.
+    let my_turn = || !waiting().iter().any(|(id, _)| mine.is_some_and(|me| (id.start, id.pid) < (me.start, me.pid)));
     if first.inside {
         return Ok(Turn::Go(None));
     }
@@ -379,7 +424,8 @@ fn wait_in_line(name: &str, needs: Option<u64>, slots: usize, max: Duration) -> 
     };
     let ram = mac::ram();
     let _line = loop {
-        match queue::try_lock("line")? {
+        let lock = if my_turn() { queue::try_lock("line")? } else { None };
+        match lock {
             Some(f) => break Some(f),
             None if strict && since.elapsed() >= max => return Ok(Turn::No("other heavy commands were ahead".into())),
             None if since.elapsed() >= max + GIVE_UP => break None,
@@ -415,9 +461,11 @@ fn wait_in_line(name: &str, needs: Option<u64>, slots: usize, max: Duration) -> 
             continue;
         }
         let full = state.health == Health::Danger && state.cause == Cause::Memory;
+        let coming = s.running.iter().map(|r| r.coming).sum::<u64>() + reserved(&granted(), &s.running);
         // Known from earlier runs. Only worth waiting for if another job may free some.
         let free = ram / 100 * vitals.free_pct.max(0) as u64;
-        let short = busy > 0.0 && needs.is_some_and(|n| Room::of(n, free, ram, policy::PAUSE_BELOW) == Room::Short);
+        let short = busy > 0.0
+            && needs.is_some_and(|n| Room::of(n, free.saturating_sub(coming), ram, policy::PAUSE_BELOW) == Room::Short);
         // With nothing to wait for, low memory only delays a command for a minute.
         let blocked = short ||
             // On a full CPU another job adds heat, but no speed.
@@ -437,6 +485,7 @@ fn wait_in_line(name: &str, needs: Option<u64>, slots: usize, max: Duration) -> 
         let mut recent: Vec<_> = granted_within(APART).collect();
         recent.push((now(), agent));
         let text: String = recent.iter().map(|(t, a)| format!("{t} {a}\n")).collect();
+        fs::write(crate::home().join("reserved"), needs.unwrap_or(0).to_string())?;
         fs::write(crate::home().join("granted"), text)?;
     }
     Ok(Turn::Go(why))
@@ -521,6 +570,12 @@ mod tests {
         assert_eq!(at("cargo test"), "/no/such");
         assert_eq!(at("cd app && cargo test"), "/no/such/app");
         assert_eq!(at("cd /x; cd 'y z'; make && cd other"), "/x/y z");
+        let dir = env::temp_dir().canonicalize().unwrap();
+        let here = |line: &str| folder(line, "/".into()) == dir;
+        let name = dir.display();
+        assert!(here(&format!("make -j 4 -C {name}")) && here(&format!("npm --prefix={name} test")));
+        assert!(here(&format!("cargo test --manifest-path {name}/Cargo.toml")) && here(&format!("pushd {name} && make")));
+        assert!(!here("make -C /no/such") && !here("make -C"));
         assert_eq!(heavy("python3 /opt/bin/pytest -q").as_deref(), Some("pytest"));
         assert_eq!(heavy("python3 /opt/thing"), None);
         assert_eq!(heavy("/x/cargo-clippy clippy --locked").as_deref(), Some("cargo clippy"));
@@ -596,7 +651,7 @@ mod tests {
     }
     #[test]
     fn a_command_let_through_counts_before_it_is_running() {
-        let run = |agent, start| Running { agent, shell: mac::Id { pid: 9, start }, cpu_ns: 0, stopped: false };
+        let run = |agent, start| Running { agent, shell: mac::Id { pid: 9, start }, cpu_ns: 0, stopped: false, coming: 0 };
         assert_eq!(starting(&[(100, 1), (110, 1), (100, 2)], &[]), 3);
         assert_eq!(starting(&[(100, 1), (110, 1), (100, 2)], &[run(1, 120), run(2, 50)]), 2);
         assert_eq!(starting(&[(100, 1)], &[run(1, 120)]), 0);

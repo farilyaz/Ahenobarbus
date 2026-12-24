@@ -39,6 +39,10 @@ impl Keeper {
     fn tell(&mut self, what: char, id: Id) -> io::Result<()> {
         self.pipe.write_all(format!("{what}{} {}\n", id.pid, id.start).as_bytes())
     }
+    /// The next guard may take over what is paused. Wait for it for a moment.
+    pub fn hand_over(&mut self) -> io::Result<()> {
+        self.tell('u', Id { pid: 0, start: 0 })
+    }
     /// Must succeed before anything is paused.
     pub fn hold(&mut self, id: Id) -> io::Result<()> {
         self.tell('+', id)
@@ -60,16 +64,24 @@ pub fn main() {
     }
     let mut held: HashSet<Id> = HashSet::new();
     let mut slowed: HashSet<Id> = HashSet::new();
+    let mut handing_over = false;
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let Some(id) = line.get(1..).and_then(parse) else { continue };
         match line.as_bytes()[0] {
             b'+' => held.insert(id),
             b'-' => held.remove(&id),
             b's' => slowed.insert(id),
+            b'u' => {
+                handing_over = true;
+                continue;
+            }
             _ => slowed.remove(&id),
         };
         let list: String = held.union(&slowed).map(|i| format!("{} {}\n", i.pid, i.start)).collect();
         let _ = fs::write(file(), list);
+    }
+    if handing_over && crate::handover::taken() {
+        return;
     }
     restore(held.union(&slowed).copied());
     let _ = fs::remove_file(file());

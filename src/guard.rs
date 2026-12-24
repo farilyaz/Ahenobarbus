@@ -4,6 +4,7 @@ use crate::{
     alert::Alerts,
     byhand,
     fair::{Fair, Use},
+    handover::{self, Paused},
     jobs::{self, Table, Work},
     keeper::Keeper,
     lists,
@@ -78,6 +79,8 @@ const ALMOST_NOTHING: u64 = 4;
 struct Touched {
     held: HashMap<Id, Held>,
     slowed: HashMap<Id, Slowed>,
+    /// The program was replaced, so the new version should go on from here.
+    updated: bool,
 }
 
 struct Slowed {
@@ -250,16 +253,47 @@ pub fn run(o: Options) -> io::Result<()> {
     let _ = crate::ui::save_settings(o.cpu_cap, o.enforce);
     let mut keeper = Keeper::start()?;
     let mut touched = Touched::default();
+    for p in handover::take(&mut keeper)? {
+        println!("still paused: {}", p.name);
+        let since = Instant::now().checked_sub(p.since).unwrap_or_else(Instant::now);
+        let (local, unattended, by_hand) = (p.local, p.unattended, p.by_hand);
+        touched.held.insert(p.root, Held { name: p.name, local, unattended, members: p.members, since, by_hand });
+    }
     let result = watch(&o, tick, &mut keeper, &mut touched);
     for (id, s) in &touched.slowed {
         say(&format!("full speed again: {}", s.name));
         let _ = unslow(*id, s, &mut keeper);
+    }
+    if touched.updated {
+        // Only comes back if that did not work.
+        let e = start_again(&touched, &mut keeper);
+        handover::cancel();
+        say(&format!("could not start the new version: {e}"));
     }
     for h in touched.held.values() {
         say(&format!("resumed {}", h.name));
         let _ = resume(h, &mut keeper);
     }
     result
+}
+
+/// Turns into the new version, with the same process id. macOS does not notice.
+fn start_again(t: &Touched, keeper: &mut Keeper) -> io::Error {
+    use std::os::unix::process::CommandExt;
+    let paused = |(id, h): (&Id, &Held)| Paused {
+        root: *id,
+        name: h.name.clone(),
+        members: h.members.clone(),
+        since: h.since.elapsed(),
+        local: h.local,
+        unattended: h.unattended,
+        by_hand: h.by_hand,
+    };
+    let all: Vec<Paused> = t.held.iter().map(paused).collect();
+    match std::env::current_exe().and_then(|me| handover::give(&all).and_then(|()| keeper.hand_over()).map(|()| me)) {
+        Ok(me) => std::process::Command::new(me).args(std::env::args_os().skip(1)).exec(),
+        Err(e) => e,
+    }
 }
 
 fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> io::Result<()> {
@@ -421,7 +455,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         }
         let elapsed = last_look.elapsed().as_nanos().max(1) as u64;
         last_look = Instant::now();
-        if o.only.is_none() && services_at.is_none_or(|t| t.elapsed() > GRACE) {
+        if o.only.is_none() && services_at.is_none_or(|t| t.elapsed() > tick * 30) {
+            mac::reap();
             services = mac::services();
             services_at = Some(Instant::now());
             lists::refresh();
@@ -433,6 +468,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 && std::env::var_os("XPC_SERVICE_NAME").is_some_and(|n| n.to_string_lossy().starts_with(crate::login::LABEL))
             {
                 say("updated, starting again with the new version");
+                t.updated = true;
                 return Err(io::Error::other("updated"));
             }
         }
@@ -467,8 +503,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         }
         for w in &work {
             let s = needs.entry(w.id).or_insert_with(|| {
-                let name = crate::balance::heavy_words(&mac::args(w.id.pid));
-                (name.and_then(|n| Some((n, mac::folder(w.id.pid)?))), 0)
+                let args = mac::args(w.id.pid);
+                let name = crate::balance::heavy_words(&args);
+                (name.and_then(|n| Some((n, crate::balance::project(&args, mac::folder(w.id.pid)?)))), 0)
             });
             s.1 = s.1.max(w.mem);
         }

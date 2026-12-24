@@ -11,6 +11,7 @@ mod connect;
 mod consent;
 mod fair;
 mod guard;
+mod handover;
 mod help;
 mod history;
 mod jobs;

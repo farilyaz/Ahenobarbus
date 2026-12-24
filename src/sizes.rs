@@ -36,6 +36,24 @@ pub fn expect(name: &str, folder: &Path) -> Option<u64> {
     find(&fs::read_to_string(file()).ok()?, &key(name, folder)).map(|mb| mb << 20)
 }
 
+/// The commands that need the most memory, for `aheno log --today`.
+pub fn biggest(n: usize) -> Vec<String> {
+    let text = fs::read_to_string(file()).unwrap_or_default();
+    list(&text, n)
+}
+
+fn list(text: &str, n: usize) -> Vec<String> {
+    let read = |l: &str| {
+        let (mb, rest) = l.split_once('\t')?;
+        let (folder, name) = rest.split_once('\t')?;
+        let folder = folder.rsplit('/').next().filter(|f| !f.is_empty()).unwrap_or("/");
+        Some((mb.parse::<u64>().ok()?, format!("{name} in {folder}")))
+    };
+    let mut all: Vec<_> = text.lines().filter_map(read).filter(|(mb, _)| *mb >= 100).collect();
+    all.sort_by(|a, b| b.cmp(a));
+    all.into_iter().take(n).map(|(mb, what)| format!("{what} ({:.1} GB)", mb as f64 / 1024.0)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +70,8 @@ mod tests {
             text = learned(&text, &format!("/x\tmake{n}"), n);
         }
         assert_eq!((text.lines().count(), find(&text, "/x\tmake299"), find(&text, &a)), (MOST, Some(299), None));
+        let some = "50\t/a/b\tmake\n2048\t/x/app\tcargo test\nodd\n300\t/y\tpytest\n";
+        assert_eq!(list(some, 3), ["cargo test in app (2.0 GB)", "pytest in y (0.3 GB)"]);
         assert_eq!(find("broken\n\t\n12", &a), None);
     }
 }

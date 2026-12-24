@@ -353,8 +353,13 @@ pub enum Action {
 pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     // When memory is short, that is a big one: a small job in its place would come and go,
     // and the big one with it. Only when it gets critical may the last big one pause too.
-    let short = state.cause == Cause::Memory && ![CRITICAL, RUNNING_OUT].contains(&state.why);
-    let oldest = jobs.iter().filter(|j| j.paused_for.is_none()).min_by_key(|j| (short && !j.big, j.local, j.id.start));
+    let memory = state.cause == Cause::Memory;
+    let short = memory && ![CRITICAL, RUNNING_OUT].contains(&state.why);
+    // One that somebody waits for is the better one to keep.
+    let oldest = jobs
+        .iter()
+        .filter(|j| j.paused_for.is_none())
+        .min_by_key(|j| (short && !j.big, j.local, memory && j.unattended, j.id.start));
     let paused = || jobs.iter().filter(|j| j.paused_for.is_some());
     // Several big jobs at once would only push each other back to the disk.
     let settling = jobs.iter().any(|j| j.settling);
@@ -431,7 +436,8 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
             .iter()
             .filter(|j| helps(j))
             .filter(|j| j.paused_for.is_none() && !j.grace && Some(j.id) != keep)
-            .max_by_key(|j| (!j.local, j.id.start));
+            // One that an agent waits for goes on for longer than one that nobody waits for.
+            .max_by_key(|j| (!j.local, j.unattended, j.id.start));
         if let Some(job) = newest {
             return Action::Pause(job.id);
         }
@@ -513,6 +519,15 @@ mod tests {
     }
     fn full() -> State {
         v(4, 5, 0)
+    }
+    #[test]
+    fn a_job_that_nobody_waits_for_pauses_first() {
+        let left = |n| Job { unattended: true, ..job(n, None) };
+        assert_eq!(decide(full(), &[left(1), job(2, None)], MAX), Action::Pause(id(1)), "even if it is the oldest");
+        assert_eq!(decide(full(), &[job(1, None), left(2), job(3, None)], MAX), Action::Pause(id(2)));
+        let small = Job { big: false, ..job(2, None) };
+        assert_eq!(decide(full(), &[left(1), small], MAX), Action::Pause(id(1)), "critical, so every bit helps");
+        assert_eq!(decide(full(), &[left(1)], MAX), Action::Wait, "something always goes on");
     }
     #[test]
     fn a_job_that_nobody_waits_for_gets_longer_breaks() {

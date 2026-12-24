@@ -65,6 +65,9 @@ struct Known {
     since: Instant,
     path: Option<String>,
     args: Option<Vec<String>>,
+    usage: (u64, u64, u64),
+    /// It hardly ran, so for this many looks its numbers are the same.
+    resting: u8,
 }
 
 thread_local! {
@@ -92,6 +95,8 @@ fn refresh(all: &HashMap<i32, Proc>) {
                 since: Instant::now(),
                 path: None,
                 args: None,
+                usage: (p.mem, p.away, p.cpu_ns),
+                resting: 0,
             });
         }
     });
@@ -101,6 +106,23 @@ fn known<T: Clone>(pid: i32, which: fn(&mut Known) -> &mut Option<T>, ask: fn(i3
     KNOWN.with(|k| match k.borrow_mut().as_mut().and_then(|k| k.get_mut(&pid)) {
         Some(was) => which(was).get_or_insert_with(|| ask(pid)).clone(),
         None => ask(pid),
+    })
+}
+
+/// Most programs do nothing most of the time, and then their numbers do not change.
+fn usage_of(pid: i32, start: u64) -> (u64, u64, u64) {
+    KNOWN.with(|k| {
+        let mut k = k.borrow_mut();
+        let Some(was) = k.as_mut().and_then(|k| k.get_mut(&pid)).filter(|was| was.start == start) else { return usage(pid) };
+        if was.resting > 0 {
+            was.resting -= 1;
+            return was.usage;
+        }
+        let new = usage(pid);
+        // Less than a millisecond of work since we last asked.
+        was.resting = if new.2.saturating_sub(was.usage.2) < 1_000_000 { 3 } else { 0 };
+        was.usage = new;
+        new
     })
 }
 
@@ -358,7 +380,7 @@ pub fn processes() -> HashMap<i32, Proc> {
             name = text(&b.pbi_comm);
         }
         // macOS does not tell this about programs of other users.
-        let (mem, away, cpu_ns) = if b.pbi_uid == me { usage(pid) } else { (0, 0, 0) };
+        let (mem, away, cpu_ns) = if b.pbi_uid == me { usage_of(pid, start_of(&b)) } else { (0, 0, 0) };
         out.insert(
             pid,
             Proc {
@@ -377,6 +399,11 @@ pub fn processes() -> HashMap<i32, Proc> {
     }
     refresh(&out);
     out
+}
+
+/// Forgets helpers that have ended, such as the safety net of the guard before an update.
+pub fn reap() {
+    while unsafe { libc::waitpid(-1, ptr::null_mut(), libc::WNOHANG) } > 0 {}
 }
 
 /// The folder a process works in.

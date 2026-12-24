@@ -23,12 +23,18 @@ struct Lab {
     secs: String,
 }
 
-/// PROC_FLAG_EXT_DARWINBG, read independently of the program under test.
-fn is_slowed(pid: i32) -> bool {
+fn info(pid: i32) -> Option<libc::proc_bsdinfo> {
     let mut b: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of_val(&b) as i32;
     let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut b as *mut libc::proc_bsdinfo).cast(), size) };
-    n == size && b.pbi_flags & 0x10000 != 0
+    (n == size).then_some(b)
+}
+fn start_of(pid: i32) -> u64 {
+    info(pid).map_or(0, |b| b.pbi_start_tvsec * 1_000_000 + b.pbi_start_tvusec)
+}
+/// PROC_FLAG_EXT_DARWINBG, read independently of the program under test.
+fn is_slowed(pid: i32) -> bool {
+    info(pid).is_some_and(|b| b.pbi_flags & 0x10000 != 0)
 }
 
 /// `aheno run` with made-up vitals, so the real state of this Mac never matters.
@@ -770,6 +776,23 @@ fn a_command_waits_for_the_memory_it_usually_needs() {
     let said = fs::read_to_string(dir.join("said")).unwrap();
     assert!(said.contains("it usually needs"), "{said}");
     assert!(t.elapsed() > Duration::from_secs(2) && t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+
+    // Enough is free for one, but the first one has not taken its part yet.
+    let ram: u64 = sh("sysctl -n hw.memsize").trim().parse().unwrap();
+    fs::write(dir.join("sizes"), format!("{}{what}\n", (ram >> 20) * 45 / 100)).unwrap();
+    fs::remove_file(dir.join("said")).unwrap();
+    let alone = |name: &str| {
+        let mut asks = agent(&dir, name, &format!("cd '{}'\n{ask} | '{BIN}' hook --slots 9 --max-wait 20 > said", dir.display()));
+        assert!(asks.wait().unwrap().success());
+        fs::read_to_string(dir.join("said")).unwrap()
+    };
+    // The one before counts as starting for three seconds.
+    sleep(Duration::from_millis(3200));
+    assert_eq!(alone("alone"), "");
+    sleep(Duration::from_secs(3));
+    let _early = agent(&dir, "early", &make(3));
+    sleep(Duration::from_millis(700));
+    assert!(alone("late").contains("it usually needs"));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -783,14 +806,89 @@ fn a_greedy_agent_gives_way_and_a_small_one_keeps_its_speed() {
     let work = |n: u32| format!("yes {me}work{n} > /dev/null");
     let _small = agent(&dir, "small", &format!("{} & wait", work(1)));
     let _greedy = agent(&dir, "greedy", &format!("{} & {} & {} & wait", work(2), work(3), work(4)));
-    let slowed = |n: u32| is_slowed(sh(&format!("pgrep -xf 'yes {me}work{n}'")).trim().parse().unwrap_or(0));
-    wait_for("the greedy one to give way", || (2..=4).any(slowed));
+    let pid = |n: u32| sh(&format!("pgrep -xf 'yes {me}work{n}'")).trim().parse::<i32>().unwrap_or(0);
+    wait_for("the small one to start", || pid(1) > 0);
+    let small = pid(1);
+    // The log, because a busy machine soon gives a starving job its speed back.
+    let log = || fs::read_to_string(dir.join("history.log")).unwrap_or_default();
+    wait_for("the greedy one to give way", || log().contains("2 agents share the CPU"));
     for _ in 0..20 {
-        assert!(!slowed(1), "the small one keeps its speed");
+        assert!(!is_slowed(small), "the small one keeps its speed");
         sleep(Duration::from_millis(50));
     }
-    let log = fs::read_to_string(dir.join("history.log")).unwrap();
-    assert!(log.contains("2 agents share the CPU"), "{log}");
+    assert!(!log().contains(&format!("pid {small},")), "{}", log());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_update_keeps_paused_jobs_paused() {
+    let dir = fs::canonicalize(temp("handover")).unwrap();
+    fs::write(dir.join("vitals"), DANGER).unwrap();
+    let me = std::process::id();
+    let sleepers = |n: u32| format!("sleep 311.{me}{n} & sleep 1; sleep 312.{me}{n} & wait");
+    let _agent = agent(&dir, "one", &sleepers(1));
+    let pid = || sh(&format!("pgrep -xf 'sleep 312.{me}1'")).trim().parse::<i32>().unwrap_or(0);
+    wait_for("both jobs", || pid() > 0);
+    let job = pid();
+    let paused = || sh(&format!("ps -o state= -p {job}")).starts_with('T');
+    let bin = dir.join("aheno");
+    fs::copy(BIN, &bin).unwrap();
+    let mut c = Command::new(&bin);
+    c.args(["guard", "--enforce", "--min-mb", "0", "--min-cpu", "0", "--agents-only"]);
+    c.env("AHENO_HOME", &dir).env("AHENO_TEST_AGENTS", &dir).env("AHENO_TEST_VITALS", dir.join("vitals"));
+    c.env("AHENO_TICK_MS", "100").env("AHENO_TEST_NOTIFY", dir.join("notes")).env("AHENO_TEST_CPU", "50");
+    let mut guard = Kid(c.env("XPC_SERVICE_NAME", "io.github.farilyaz.ahenobarbus").stdout(Stdio::null()).spawn().unwrap());
+    let log = || fs::read_to_string(dir.join("history.log")).unwrap_or_default();
+    wait_for("a pause", paused);
+    fs::copy(BIN, dir.join("newer")).unwrap();
+    fs::rename(dir.join("newer"), &bin).unwrap();
+    wait_for("the new version", || log().contains("updated, starting again"));
+    for _ in 0..70 {
+        assert!(paused(), "it never went on in between:\n{}", log());
+        sleep(Duration::from_millis(100));
+    }
+    assert!(guard.try_wait().unwrap().is_none(), "the same process goes on");
+    assert!(!dir.join("handover").exists() && !log().contains("resumed"), "{}", log());
+    // The new safety net knows about it too.
+    guard.kill().unwrap();
+    wait_for("the job to go on", || !paused());
+
+    // Nobody takes over: the old safety net lets go.
+    sh(&format!("kill -STOP {job}"));
+    let id = format!("{job} {}", start_of(job));
+    fs::write(dir.join("handover"), "[]").unwrap();
+    let net = format!("printf '+{id}\\nu0 0\\n' | AHENO_HOME='{}' '{BIN}' __keeper", dir.display());
+    sh(&net);
+    assert!(!paused() && !dir.join("handover").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn whoever_waits_longest_goes_first() {
+    let dir = fs::canonicalize(temp("order")).unwrap();
+    fs::write(dir.join("vitals"), HOT).unwrap();
+    fs::copy(BIN, dir.join("make")).unwrap();
+    let make = |secs: &str| format!("cd '{0}'\nAHENO_JOB=1 '{0}/make' run sleep {secs}", dir.display());
+    let _first = agent(&dir, "first", &make("3"));
+    sleep(Duration::from_millis(600));
+    let ask = r#"echo '{"tool_name":"Bash","tool_input":{"command":"make"}}'"#;
+    let mut all: Vec<_> = (1..=4)
+        .map(|n| {
+            let kid = agent(
+                &dir,
+                &format!("w{n}"),
+                &format!(
+                    "{ask} | '{BIN}' hook --slots 1 --max-wait 30 > /dev/null; echo {n} >> '{}/order'\n{}",
+                    dir.display(),
+                    make("0.4")
+                ),
+            );
+            sleep(Duration::from_millis(300));
+            kid
+        })
+        .collect();
+    all.iter_mut().for_each(|a| assert!(a.wait().unwrap().success()));
+    assert_eq!(fs::read_to_string(dir.join("order")).unwrap(), "1\n2\n3\n4\n");
     fs::remove_dir_all(dir).unwrap();
 }
 
