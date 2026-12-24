@@ -4,7 +4,7 @@
 
 **A load balancer for AI agents on your Mac.**
 
-Does your Mac freeze or get hot with several Claude Code or Codex agents? This makes them take turns.
+Does your Mac lag or freeze with several Claude Code or Codex agents? This puts what you are using first.
 
 [![CI](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml/badge.svg)](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
@@ -15,9 +15,10 @@ Does your Mac freeze or get hot with several Claude Code or Codex agents? This m
 
 Every agent starts its own builds, tests and scripts, and none of them knows about the others. ahenobarbus makes them share:
 
+- **You first.** When your Mac struggles while you use it, agents' jobs make room on the fast cores for your browser and apps. They get full speed back when there is room, or when you leave.
 - **Wait.** Heavy commands stand in line until there is room.
 - **Ease.** Long loads move to the cooler cores, one job at a time, before your Mac gets hot.
-- **Pause.** If memory runs out, the newest agent jobs pause, and your own builds only after them. They continue where they stopped.
+- **Pause.** If memory runs out, or macOS keeps moving it to the disk, the newest agent jobs pause, and your own builds only after them. They continue where they stopped.
 
 Nothing is ever killed.
 
@@ -27,7 +28,7 @@ Nothing is ever killed.
 curl -fsSL https://github.com/farilyaz/ahenobarbus/releases/latest/download/install.sh | sh
 ```
 
-That is one 0.3 MB download, and protection is on. Or use Homebrew, then run `aheno install` to turn it on:
+That is one 0.3 MB download, and protection is on. Close the terminal: it works in the background, starts at login, and takes about 1% of one core. Or use Homebrew, then run `aheno install` to turn it on:
 
 ```sh
 brew install farilyaz/tap/aheno
@@ -73,7 +74,7 @@ aheno run <cmd>    # run something heavy when it is its turn
 | without | **10.4 s** | 10% |
 | with | **0.02 s** | 26% |
 
-One run each. You trade speed for a Mac that stays usable: held-back jobs take longer. It is early, and we cannot promise that it prevents every crash. [All tests, and what is not proven](docs/tests.md)
+One run each. And while memory kept moving to the disk, a pretend app in front was late with 55% of its frames, and with 1% once the jobs moved to the slower cores (medians of 4 short windows each). You trade speed for a Mac that stays usable: held-back jobs take longer. It is early, and we cannot promise that it prevents every crash. [All tests, and what is not proven](docs/tests.md)
 
 ## More
 

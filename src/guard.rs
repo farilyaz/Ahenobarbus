@@ -51,6 +51,8 @@ const SETTLE: u32 = 10;
 const TENSE: Duration = Duration::from_millis(250);
 /// Waking up this much too late means that everything else stalls too.
 const STALL: Duration = Duration::from_millis(200);
+/// On a Mac that copes, even a full one, we wake up at most 5 ms late.
+const LATE: Duration = Duration::from_millis(20);
 /// This long is close to a hang.
 const FREEZE: Duration = Duration::from_secs(2);
 /// Checks that a crisis has to last before you hear about it. Holding jobs back
@@ -254,6 +256,10 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let (mut share, mut churn) = (None::<State>, None::<State>);
     let mut swapped = mac::swapped();
     let mut shared: Option<Instant> = None;
+    // The oldest job moves only if moving the others was not enough.
+    // Whether each of the last eight looks came late.
+    let mut naps = 0u8;
+    let mut others_moved = Instant::now();
     let mut late = Duration::ZERO;
     let mut strict = false;
     let mut last_health = None;
@@ -444,7 +450,16 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             let new = mac::core_ticks();
             let fast = mac::fast_percent(&cores, &new);
             cores = new;
-            share = sharing.state(fast, mac::untouched(), !t.slowed.is_empty());
+            let untouched = mac::untouched();
+            naps = naps << 1 | (late >= LATE && !testing) as u8;
+            let struggling =
+                churn.is_some() || naps.count_ones() >= 2 || (now.health == Health::Danger && now.cause == Cause::Memory);
+            let next = sharing.state(fast, total_cpu, untouched, struggling, !t.slowed.is_empty());
+            if next != share {
+                let what = next.map_or("nothing to share", |s| if s.cause == Cause::Share { "make room" } else { "keep it so" });
+                println!("{what}: fast cores {fast}% busy, last touched {untouched:.0}s ago");
+            }
+            share = next;
             let moved = mac::swapped();
             churn = swapping.state(mac::swap_speed(swapped, moved, since));
             swapped = moved;
@@ -501,20 +516,29 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         // Moving to the efficient cores harms nothing, so for heat all jobs move at once.
         // Then see if that is enough before pausing any.
         let mut moved = false;
-        while steps > 0 && (urgent || Instant::now() >= quiet_until) {
+        // Room for your apps cannot wait for that.
+        let over = share.filter(|s| s.cause == Cause::Share && !strict && now.cause != Cause::Heat);
+        while steps > 0 && (urgent || Instant::now() >= quiet_until || over.is_some()) {
             let label = |id: Id| {
                 let w = work.iter().find(|w| w.id == id).expect("came from this list");
                 (w, format!("{} (pid {}, {} MB)", w.name, id.pid, w.mem >> 20))
             };
             // Your apps come first whatever else is wrong, and most of all then.
-            let over = share.filter(|s| s.cause == Cause::Share && !strict && now.cause != Cause::Heat);
-            let make_room =
-                over.map(|s| (s, policy::decide(s, &list, o.max_pause))).filter(|(_, a)| matches!(a, Action::Slow(_)));
+            let oldest =
+                list.iter().filter(|j| !j.local).map(|j| j.id).min_by_key(|id| id.start).unwrap_or(Id { pid: 0, start: 0 });
+            let make_room = over.map(|s| (s, policy::decide(s, &list, o.max_pause))).filter(|(_, a)| match a {
+                Action::Slow(id) => *id != oldest || Instant::now() >= others_moved + tick * 4,
+                _ => false,
+            });
             let (state, action) = match make_room {
                 Some(found) => found,
+                None if !urgent && Instant::now() < quiet_until => break,
                 None if strict => (state, policy::decide_strict(state, &list)),
                 None => (state, policy::decide(state, &list, o.max_pause)),
             };
+            if state.cause == Cause::Share && action != Action::Slow(oldest) {
+                others_moved = Instant::now();
+            }
             let at_once = matches!(action, Action::Slow(_)) && (strict || matches!(state.cause, Cause::Heat | Cause::Share));
             if moved && !at_once && !strict {
                 quiet_until = Instant::now() + tick * 3;

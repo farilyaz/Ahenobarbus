@@ -256,7 +256,9 @@ fn main() {
                 fail(&e.to_string());
             }
             match login::install(&flags) {
-                Ok(()) if enforce => println!("ahenobarbus is on, and will start at login."),
+                Ok(()) if enforce => {
+                    println!("ahenobarbus is on, and starts at login. You can close this window: it works in the background.")
+                }
                 Ok(()) => println!("ahenobarbus is watching, and will start at login. It writes a log, but does not act."),
                 Err(e) => fail(&e.to_string()),
             }

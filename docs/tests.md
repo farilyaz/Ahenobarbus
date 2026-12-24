@@ -23,6 +23,28 @@ Then more than the Mac can hold: 24 agents that each want 500 MB, 12 GB in all. 
 
 Not every job finished: the test ends each one after 75 seconds.
 
+## Smooth or not
+
+A pretend app in front needs 3 ms of work for each frame, while six jobs are busy. `scripts/smooth.c` moves the jobs back and forth between the fast and the slower cores every 2 seconds. A frame counts as late from 8 ms.
+
+On a Mac that was swapping because of other work, 30 windows:
+
+| | Late frames, median | Only while swapping more than 30 MB/s (4 windows each) |
+| --- | --- | --- |
+| jobs anywhere | 20.8% | 54.8% |
+| all six on the slower cores | **1.2%** | **1.4%** |
+
+A few minutes later, with less swapping, 32 windows:
+
+| Jobs left on the fast cores | Late frames, mean | Work done |
+| --- | --- | --- |
+| all 6 | 2.6% | 100% |
+| 2 | 2.5% | 62% |
+| 1 | 0.7% | 52% |
+| 0 | 0.1% | 33% |
+
+With ten jobs on a Mac that was not swapping, 0.1% of the frames were late without any help. That is why ahenobarbus steps in only when a full Mac also struggles. We have not yet measured the finished rule through a long, bad day, and only on this one Mac.
+
 ## CPU in strict mode
 
 Two agents with 8 busy workers each kept the CPU above 90% for 97% of the time. In strict mode it was 10 to 15%: mostly the first second, before the jobs are noticed, and short spikes from other programs.

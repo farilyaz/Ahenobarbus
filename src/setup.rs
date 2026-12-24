@@ -116,7 +116,7 @@ pub fn explain(strict: bool) -> &'static str {
     if strict {
         "Strict: heavy commands start one at a time, and only while the Mac is calm. Agent jobs stay on the\nefficient cores, and pause when CPU gets close to 90% or the Mac gets warm. Safest, and slowest."
     } else {
-        "Safe: agents work at full speed while the Mac can take it. Before it gets hot or full, the newest\njobs give way, one by one."
+        "Safe: what you use goes first. When the Mac struggles while you use it, busy jobs move to the slower\ncores. Before it gets hot or full, the newest jobs give way, one by one."
     }
 }
 
@@ -143,7 +143,7 @@ fn names(files: &[&PathBuf]) -> String {
     files.iter().filter_map(name).collect::<Vec<_>>().join(", ")
 }
 
-pub const ABOUT_GUARD: &str = "ahenobarbus then watches it all the time. Before it gets too hot or full, it slows or pauses the newest heavy jobs, and lets them go on afterwards. Nothing is ever killed.";
+pub const ABOUT_GUARD: &str = "ahenobarbus then works in the background. When the Mac struggles while you use it, agents' jobs make room for your apps. Before it gets too hot or full, it slows or pauses the newest heavy jobs, and lets them go on afterwards. Nothing is ever killed.";
 
 /// An agent runs setup: one window, one click, everything done.
 fn run_for_agent() -> io::Result<()> {
@@ -179,7 +179,7 @@ pub fn run() -> io::Result<()> {
     let v = mac::vitals();
     println!("\n  ahenobarbus keeps this Mac responsive while AI agents work.");
     println!("  Right now: {}, {}% of memory free.\n", policy::assess(v, 0, policy::PAUSE_BELOW).why, v.free_pct);
-    println!("  1  Safe       eases the newest agent jobs before the Mac gets hot or full. Recommended");
+    println!("  1  Safe       your apps first, and jobs give way before the Mac gets hot or full. Recommended");
     println!("  2  Strict     one heavy job at a time, on the cool cores, and only while the Mac is calm");
     println!("  3  Watch      only write a log, never touch anything");
     println!("  4  Not now\n");
@@ -212,7 +212,7 @@ pub fn run() -> io::Result<()> {
             println!("  Skipped.\n");
         }
     }
-    println!("  Run `aheno` any time to see how your Mac is doing.\n");
+    println!("  You can close this window, it works in the background. Run `aheno` any time to look.\n");
     Ok(())
 }
 

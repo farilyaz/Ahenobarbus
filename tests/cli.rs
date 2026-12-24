@@ -202,17 +202,23 @@ fn a_long_load_is_eased_before_it_gets_warm() {
 fn jobs_make_room_while_you_use_the_mac() {
     let mut lab = Lab::new("share", 16);
     lab.guard(true);
-    // Fast cores full, no swapping, and a key was pressed a second ago.
-    lab.set("1 80 0 0 60 99999 100 0 1");
-    wait_for("jobs to move over", || lab.slowed(1) && lab.slowed(2));
+    // Busy cores alone are fine.
+    lab.set("1 80 0 0 95 99999 100 0 1");
+    sleep(Duration::from_millis(400));
+    assert!(!lab.slowed(2));
+    // With some swapping too, and a key pressed a second ago.
+    lab.set("1 80 0 0 95 99999 100 20 1");
+    wait_for("the newest to move over", || lab.slowed(2));
+    assert!(!lab.slowed(1), "the oldest keeps a fast core, if that is enough");
+    wait_for("the oldest to follow", || lab.slowed(1));
     lab.set("1 80 0 0 60 99999 10 0 1");
     sleep(Duration::from_millis(300));
     assert!(lab.slowed(2) && !lab.paused(1) && !lab.paused(2), "they stay there while you do");
-    // Low memory pauses the newest, but does not bring the others back.
+    // Low memory still pauses the newest.
     lab.set("4 5 0 0 60 99999 100 0 1");
     wait_for("the newest to pause too", || lab.paused(2));
-    assert!(lab.slowed(1) && !lab.paused(1));
-    lab.set("1 80 0 0 60 99999 10 0 300");
+    assert!(!lab.paused(1));
+    lab.set("1 80 0 0 60 99999 10 0 400");
     wait_for("full speed once you left", || !lab.slowed(1) && !lab.slowed(2));
 }
 

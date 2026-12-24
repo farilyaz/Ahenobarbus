@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- What you use goes first: when a full Mac struggles while you use it, agents' jobs move to the slower cores, so that your browser and apps stay smooth
+- Notices when macOS keeps moving memory to the disk, which makes a Mac slow long before memory counts as full, and pauses the newest big job
+- Low memory pauses only jobs that hold enough of it to help
+- Takes care of jobs that agents started and left behind
+- Looks four times a second only when memory runs out, so it costs less
 - Your agent can set it up for you: when it runs `aheno setup`, a window on your Mac asks for one click, and then everything is on and connected
 - A skill and Claude Code plugin, so agents know what to do when your Mac freezes
 - A slowed job that almost stands still goes back to full speed for a while, so agents do not give up on it

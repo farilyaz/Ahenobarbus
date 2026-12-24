@@ -8,6 +8,7 @@ On a small Mac, macOS can report a memory "warning" while everything feels fine,
 
 | Sign | What it does |
 | --- | --- |
+| The Mac is full and struggles while you are using it | Moves busy agent jobs to the slower cores at once, all but the oldest. That one follows after 4 seconds if the fast cores are still full |
 | The fast cores were busy for long (about 20 seconds or more) | Moves busy agent jobs to the efficient cores, newest first, one every 5 seconds or so. Gives them back one by one after a rest |
 | macOS reports extra heat | Moves every busy agent job except the oldest to the slower, cooler cores |
 | macOS reports that it is hot | Moves the oldest there too, then pauses the newest, one at a time |
@@ -15,10 +16,21 @@ On a small Mac, macOS can report a memory "warning" while everything feels fine,
 | Less than 25% of memory is free | Slows the newest busy job, so that older ones can finish and free theirs |
 | 15% or less of memory is free | Pauses the newest job |
 | Swap grows by 768 MB in about 10 seconds | Pauses the newest job |
+| More than about 30 MB per second moves between memory and disk for several seconds, even if macOS says that memory is free | Pauses the newest big job, then looks again |
 | macOS reports critical memory pressure | Pauses the newest job |
 | More agents work at once than `--max-agents`, and CPU is over your cap | Slows the newest busy jobs |
 
-When things get tense it looks four times a second. If memory is running out it pauses half of the agent jobs at once, because a swarm can fill it within seconds. It also acts when it notices that your Mac is stalling. Otherwise it waits about 3 seconds between steps to see the effect. It undoes a step once things have been calm for 10 seconds.
+When memory runs out it looks four times a second, otherwise once. If memory is running out it pauses half of the agent jobs at once, because a swarm can fill it within seconds. It also acts when it notices that your Mac is stalling. Otherwise it waits about 3 seconds between steps to see the effect. It undoes a step once things have been calm for 10 seconds.
+
+### You first
+
+An app you are looking at needs a fast core for a few milliseconds, many times a second. macOS is good at that, even with ten busy jobs. It fails when memory is short as well: then your app waits for memory and for the cores.
+
+So while you are at the Mac, and it is full, and it struggles, agents' jobs work on the slower cores. Struggling means that memory keeps moving to the disk, that it runs out, or that aheno itself wakes up late. The jobs get everything back after 15 seconds with room, or when you have not touched the keyboard, mouse or trackpad for 5 minutes. aheno only asks macOS how long ago that was, never what you typed or clicked.
+
+There is no kernel extension, which would need weaker security settings and could itself crash a Mac. It uses the controls that macOS gives every program, and the kernel does the rest. That also means that it cannot speed up an app. It can only keep others out of its way. Moved jobs take longer: of six busy ones, with one left on a fast core, all together got 52% of the work done. Intel Macs have no slower cores, so there it only lowers the priority of these jobs.
+
+Jobs that nobody waits for, because their agent has ended and they have no terminal, count as agents' jobs. If memory is short they may pause for up to 7.5 minutes instead of 90 seconds, because changing turns often moves gigabytes to the disk and back.
 
 ### Staying cool
 
@@ -69,7 +81,7 @@ It never touches:
 - anything you list in `~/.aheno/protect`, one name per line, such as `server.py`, with everything it started
 - the oldest heavy job, so work always moves forward. It is never paused, only moved to the cooler cores while the Mac is hot
 
-Nothing is ever killed. A paused job continues exactly where it stopped. No job is held back for more than 90 seconds at once, unless you change that or use strict mode. A slowed job that gets almost nothing done for 15 seconds, because other programs fill the slower cores, goes back to full speed for at least 30.
+Nothing is ever killed. A paused job continues exactly where it stopped. No job that someone waits for is paused for more than 90 seconds at once, unless you change that or use strict mode. A slowed job that gets almost nothing done for 15 seconds, because other programs fill the slower cores, goes back to full speed for at least 30.
 
 **If ahenobarbus crashes, your jobs resume.** A small helper process watches the guard. If the guard dies, even from `kill -9`, the helper undoes everything. The tests check this.
 

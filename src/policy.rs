@@ -95,30 +95,45 @@ pub fn crisis(v: Vitals, swap_growth: u64, stalls: usize) -> Option<(Cause, &'st
     }
 }
 
-/// Puts what you are using first. While you are at the Mac, the fast cores are for
-/// your apps, and agents' jobs use the slower ones. When you are away, or the jobs
-/// leave enough room, they get everything.
+/// Puts what you are using first. macOS copes well with many busy jobs, until memory
+/// has to move to the disk as well. So when a full Mac struggles while you are at it,
+/// agents' jobs use the slower cores. The oldest keeps a fast one, unless it fills them all by
+/// itself. When you are away, or there is room again, they get everything.
 #[derive(Default)]
 pub struct Sharing {
-    /// How busy the fast cores were in the last few seconds.
-    fast: f32,
+    /// How busy the fast cores and all cores were in the last few seconds.
+    fast: Option<f32>,
+    all: Option<f32>,
+    /// How long there has been room, in checks.
+    room: u32,
 }
 
 impl Sharing {
     /// With more than this taken, your apps start to wait.
-    const FULL: f32 = 60.0;
-    /// Seconds without a key or a mouse move until you count as away.
-    const AWAY: f64 = 120.0;
+    const FAST: f32 = 60.0;
+    /// But not while other cores are free.
+    const ALL: f32 = 80.0;
+    /// Below this the jobs would not fill the Mac at full speed either.
+    const ROOM: f32 = 50.0;
+    /// Seconds without a key or a mouse move until you count as away. You may be
+    /// reading, or watching something.
+    const AWAY: f64 = 300.0;
 
-    /// Once per second. `behind`: some jobs already use the slower cores.
-    pub fn state(&mut self, fast: u32, untouched: f64, behind: bool) -> Option<State> {
-        self.fast += (fast as f32 - self.fast) * 0.5;
+    /// Once per second. `struggling`: memory moves to the disk, or everything is late.
+    /// `behind`: some jobs already use the slower cores.
+    pub fn state(&mut self, fast: u32, all: u32, untouched: f64, struggling: bool, behind: bool) -> Option<State> {
+        let mean = |was: &mut Option<f32>, now: u32| {
+            let old = was.unwrap_or(now as f32);
+            *was.insert(old + (now as f32 - old) * 0.5)
+        };
+        let (fast, all) = (mean(&mut self.fast, fast), mean(&mut self.all, all));
+        self.room = if all < Self::ROOM { self.room + 1 } else { 0 };
         let s = |cause, why| Some(State { health: Health::Strained, cause, why });
         if untouched >= Self::AWAY {
             None
-        } else if self.fast > Self::FULL {
+        } else if struggling && fast > Self::FAST && (all > Self::ALL || behind) {
             s(Cause::Share, "keeping the fast cores for your apps")
-        } else if behind {
+        } else if behind && self.room < 15 {
             s(Cause::Behind, "keeping the fast cores for your apps")
         } else {
             None
@@ -429,21 +444,25 @@ mod tests {
     #[test]
     fn what_you_use_goes_first() {
         let mut s = Sharing::default();
-        assert_eq!(s.state(100, 500.0, false), None, "nobody is there");
-        assert_eq!(s.state(100, 1.0, false).unwrap().cause, Cause::Share);
-        let share = s.state(100, 1.0, false).unwrap();
+        assert_eq!(s.state(100, 100, 301.0, true, false), None, "nobody is there");
+        assert_eq!(s.state(100, 100, 1.0, true, false).unwrap().cause, Cause::Share);
+        let share = s.state(100, 100, 1.0, true, false).unwrap();
         assert_eq!(decide(share, &[job(1, None), job(2, None)], MAX), Action::Slow(id(2)));
         assert_eq!(decide(share, &[job(1, None), slowed(2)], MAX), Action::Slow(id(1)), "then the oldest too");
         let long = Job { slowed_for: Some(MAX * 9), ..job(1, None) };
         assert_eq!(decide(share, std::slice::from_ref(&long), MAX), Action::Wait, "the slower cores are no pause");
-        (0..9).for_each(|_| assert!(s.state(0, 1.0, true).is_none_or(|x| x.health != Health::Calm)));
-        let behind = s.state(0, 1.0, true).unwrap();
+        (0..9).for_each(|_| assert!(s.state(0, 60, 1.0, true, true).is_none_or(|x| x.health != Health::Calm)));
+        let behind = s.state(0, 60, 1.0, true, true).unwrap();
         assert_eq!(behind.cause, Cause::Behind);
         assert_eq!(decide(behind, &[long, job(2, None)], MAX), Action::Wait);
+        assert_eq!(Sharing::default().state(100, 70, 1.0, true, false), None, "other cores are free");
+        assert_eq!(Sharing::default().state(100, 100, 1.0, false, false), None, "busy, but fine");
         let stuck = Job { starved: true, ..slowed(1) };
         assert_eq!(decide(behind, &[stuck], MAX), Action::Restore(id(1)));
-        assert_eq!(s.state(0, 1.0, false), None, "one small job may stay where it is");
-        assert_eq!(s.state(90, 121.0, true), None, "you left, so they get everything");
+        assert_eq!(s.state(0, 0, 1.0, true, false), None, "one small job may stay where it is");
+        (0..20).for_each(|_| assert!(s.state(5, 20, 1.0, true, true).is_none_or(|s| s.cause == Cause::Behind)));
+        assert_eq!(s.state(5, 20, 1.0, true, true), None, "there is room again");
+        assert_eq!(s.state(90, 90, 301.0, true, true), None, "you left, so they get everything");
     }
     #[test]
     fn swapping_all_the_time_counts_but_a_burst_does_not() {
