@@ -511,8 +511,14 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
     // First come, first served. Whoever waits longer goes first.
     // First come, first served, but short ones may overtake: it counts when a command came
     // plus how long it takes. A long one still gets its turn, however many short ones come.
-    let place = |id: mac::Id, takes: u64| (id.start + takes.min(LONG) * 1_000_000, id.pid);
-    let my_turn = || !waiting().iter().any(|w| mine.is_some_and(|me| place(w.id, w.takes) < place(me, takes)));
+    let place = |id: mac::Id, takes: u64| (id.start + takes.min(LONG + 1) * 1_000_000, id.pid);
+    // One that waits for much memory lets all others pass that fit, until its time is up.
+    let takes_now = std::cell::Cell::new(takes);
+    let tell = |n: u64| {
+        takes_now.set(n);
+        fs::write(note(std::process::id()), format!("{name}\n{n}"))
+    };
+    let my_turn = || !waiting().iter().any(|w| mine.is_some_and(|me| place(w.id, w.takes) < place(me, takes_now.get())));
     if first.inside {
         return Ok(Turn::Go(None));
     }
@@ -522,7 +528,7 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
         if why.is_none() {
             why = Some(reason);
             fs::create_dir_all(crate::home().join("waiting"))?;
-            fs::write(note(std::process::id()), format!("{name}\n{takes}"))?;
+            tell(takes_now.get())?;
         }
         thread::sleep(Duration::from_millis(400));
         Ok(())
@@ -533,8 +539,11 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
     let (mut ticks, mut ticks_at, mut spare, mut measured) = (mac::cpu_ticks(), Instant::now(), false, false);
     loop {
         let late = since.elapsed() >= max + GIVE_UP;
+        if takes_now.get() != takes && since.elapsed() >= max {
+            tell(takes)?;
+        }
         if line.is_some() && !my_turn() {
-            line = None; // A shorter one came.
+            line = None; // One that may go first came.
         }
         if line.is_none() && !late {
             line = if my_turn() { queue::try_lock("line")? } else { None };
@@ -597,6 +606,9 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
             Some(n) if short => format!("it usually needs {:.1} GB of memory, and that was not free", n as f64 / 1e9),
             _ => "other heavy jobs were already running".into(),
         })?;
+        if short && takes_now.get() == takes && since.elapsed() < max {
+            tell(LONG.max(takes) + 1)?;
+        }
     }
     if let Some(agent) = first.agent {
         let mut recent: Vec<_> = granted_within(APART).collect();

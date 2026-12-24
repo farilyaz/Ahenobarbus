@@ -944,6 +944,31 @@ fn a_short_command_overtakes_a_long_one() {
 }
 
 #[test]
+fn a_command_that_needs_much_memory_lets_small_ones_pass() {
+    let dir = fs::canonicalize(temp("pass")).unwrap();
+    fs::write(dir.join("vitals"), "1 60 0 0 20").unwrap();
+    fs::copy(BIN, dir.join("make")).unwrap();
+    let ram: u64 = sh("sysctl -n hw.memsize").trim().parse().unwrap();
+    fs::create_dir(dir.join("huge")).unwrap();
+    fs::write(dir.join("sizes"), format!("{}\t{}/huge\tmake\n", ram >> 20, dir.display())).unwrap();
+    let _busy = agent(&dir, "busy", &format!("AHENO_JOB=1 '{}/make' run perl -e 'alarm 14; 1 while 1'", dir.display()));
+    sleep(Duration::from_millis(600));
+    let ask = |folder: &str| {
+        let input = format!(r#"{{"tool_name":"Bash","tool_input":{{"command":"make"}},"cwd":"{folder}"}}"#);
+        format!("echo '{input}' | '{BIN}' hook --slots 9 --max-wait 9 > /dev/null")
+    };
+    let t = Instant::now();
+    let mut huge = agent(&dir, "one", &ask(&format!("{}/huge", dir.display())));
+    sleep(Duration::from_millis(1500));
+    let small = Instant::now();
+    assert!(agent(&dir, "two", &ask("/")).wait().unwrap().success());
+    assert!(small.elapsed() < Duration::from_secs(4), "{:?}", small.elapsed());
+    assert!(huge.wait().unwrap().success());
+    let took = t.elapsed();
+    assert!(took > Duration::from_secs(8) && took < Duration::from_secs(20), "and it still gets its turn: {took:?}");
+}
+
+#[test]
 fn a_broken_hook_message_never_stops_a_command() {
     let dir = temp("odd");
     for text in ["", "{", "[]", r#"{"tool_name":"Bash"}"#, r#"{"tool_name":"Edit","tool_input":{"command":"make"}}"#] {
