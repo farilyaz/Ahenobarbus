@@ -165,6 +165,38 @@ fn a_job_that_another_tool_lets_run_now_and_then_is_not_ours() {
     assert!(!lab.paused(1), "and the other tool decides about job 1");
 }
 
+/// The dashboard writes the job into a file, and the guard does the rest.
+#[test]
+fn a_job_you_paused_stays_paused_until_you_say_so() {
+    let mut lab = Lab::new("byhand", 20);
+    lab.guard(true);
+    let file = lab.dir.join("by-hand");
+    let id = |pid: i32| {
+        let started = sh(&format!("ps -o pid= -p {pid}"));
+        assert!(!started.trim().is_empty());
+        let log = fs::read_to_string(lab.dir.join("paused")).unwrap_or_default();
+        log.lines().find(|l| l.starts_with(&format!("{pid} "))).map(String::from)
+    };
+    // Its start time is part of its name, and the guard writes that down when it pauses it.
+    lab.set(DANGER);
+    wait_for("job to pause", || lab.paused(2));
+    let job = lab.pid(2);
+    let mut name = None;
+    wait_for("its name", || {
+        name = id(job);
+        name.is_some()
+    });
+    fs::write(&file, name.unwrap() + "\n").unwrap();
+    sleep(Duration::from_millis(400));
+    lab.set(CALM);
+    sleep(Duration::from_millis(1500));
+    assert!(lab.paused(2) && !lab.paused(1), "calm does not change what you decided");
+    fs::write(&file, "").unwrap();
+    wait_for("job to go on", || !lab.paused(2));
+    let log = fs::read_to_string(lab.dir.join("history.log")).unwrap();
+    assert!(log.contains(", as you asked"), "{log}");
+}
+
 #[test]
 fn everything_resumes_when_the_guard_is_killed() {
     for (n, sig) in [(2, "KILL"), (3, "TERM"), (4, "INT")] {

@@ -1,6 +1,6 @@
 //! The decisions, kept free of system calls so they can be tested exactly.
 use crate::mac::Id;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Vitals {
@@ -148,6 +148,27 @@ impl Sharing {
 
 /// MB per second between memory and disk. macOS can call memory fine while it does
 /// this all the time, but every app then waits for the disk.
+/// How long the Mac was warm, for the summary of the day.
+#[derive(Default)]
+pub struct Warm {
+    since: Option<Instant>,
+    last: Option<Instant>,
+}
+impl Warm {
+    /// The length of a warm spell, once it has been over for `gap`.
+    pub fn see(&mut self, thermal: u64, now: Instant, gap: Duration) -> Option<Duration> {
+        if thermal > 0 {
+            self.since.get_or_insert(now);
+            self.last = Some(now);
+            return None;
+        }
+        let (since, last) = (self.since?, self.last?);
+        (now - last >= gap).then(|| {
+            *self = Self::default();
+            last - since
+        })
+    }
+}
 #[derive(Default)]
 pub struct Swapping {
     speed: f32,
@@ -582,6 +603,14 @@ mod tests {
             assert!(new.0 >= old.0 && new.1 < old.1 * 0.6, "{sizes:?}: {old:?} {new:?}");
             println!("{sizes:?}: before {} s of work, {:.0} GB moved; now {} s, {:.0} GB", old.0, old.1, new.0, new.1);
         }
+    }
+    #[test]
+    fn a_warm_spell_ends_only_after_a_while() {
+        let (start, s) = (Instant::now(), Duration::from_secs);
+        let mut warm = Warm::default();
+        let mut see = |thermal, at| warm.see(thermal, start + s(at), s(30));
+        assert_eq!((see(0, 0), see(1, 10), see(0, 20), see(2, 70), see(0, 99)), (None, None, None, None, None));
+        assert_eq!((see(0, 100), see(0, 101)), (Some(s(60)), None));
     }
     #[test]
     fn the_last_job_runs_on_purpose_and_the_log_says_so() {

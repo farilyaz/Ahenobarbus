@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pause a job yourself: in `aheno`, pick it with the arrow keys and press `p`. It stays paused until you press `p` again, or until the guard stops
+- `aheno log --today` also says how long the Mac was warm
 - `aheno update` gets the newest version, when you ask for it. It never updates by itself
 - Jobs take turns by what fits in memory: a paused job continues when there is room for the memory it needs back, or when its time is up, and big ones one after the other. In a replay of three overloaded Macs this moves 59 to 71% less memory to and from the disk
 - The last big job no longer pauses and continues every few seconds because a small one, or one that another tool lets run now and then, takes its place for a moment

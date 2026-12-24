@@ -16,7 +16,7 @@ pub const ALL: &str = "
   ahenobarbus keeps your Mac responsive while many AI agents run.
 
   LOOK
-    aheno                    how your Mac is doing, live. q closes it
+    aheno                    how your Mac is doing, live. Arrow keys and p pause a job
     aheno status [--json]    the same, printed once
     aheno log [--today]      what it did and why, or a summary of today
     aheno leftovers          forgotten processes, and services your agents installed

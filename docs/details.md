@@ -126,6 +126,10 @@ Waiting makes the whole batch take longer. `scripts/compare.py` measures both si
 
 By default `aheno run` allows one heavy job at a time for every 8 GB of memory. Change it with `--slots`.
 
+## Pausing a job yourself
+
+While protection is on, pick a job in `aheno` with the arrow keys and press `p`. It stays paused until you press `p` again, whatever the Mac is doing. If the guard ever stops, the job continues like all others. An agent that waits for the job may give up on it.
+
 ## Notifications
 
 Slowing and pausing jobs happens in silence. You only hear about it when your Mac is about to crash and holding jobs back did not help within 10 seconds. That is at most once a day, with the app to close:

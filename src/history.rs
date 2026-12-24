@@ -10,6 +10,8 @@ struct Day {
     slowed: u64,
     paused: u64,
     refused: u64,
+    /// Seconds.
+    warm: u64,
     /// How often the Mac got into trouble.
     trouble: u64,
 }
@@ -21,6 +23,8 @@ fn add_up<'a>(lines: impl Iterator<Item = &'a str>) -> Day {
         let waited = text.split_once(" waited ").and_then(|(_, r)| r.split(' ').next()?.parse::<u64>().ok());
         if let Some(seconds) = waited {
             (d.waited, d.seconds) = (d.waited + 1, d.seconds + seconds);
+        } else if let Some(rest) = text.strip_prefix("the Mac was warm for ") {
+            d.warm += rest.split(' ').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
         } else if text.starts_with("slowed ") || text.starts_with("easing off ") {
             d.slowed += 1;
         } else if text.starts_with("paused ") {
@@ -54,6 +58,9 @@ fn sentences(d: &Day) -> Vec<String> {
     let commands = |n: u64| format!("{n} heavy command{}", if n == 1 { "" } else { "s" });
     if d.trouble > 0 {
         out.push(format!("Your Mac ran into trouble {}.", times(d.trouble)));
+    }
+    if d.warm > 0 {
+        out.push(format!("It was warm for {} in all.", long(d.warm)));
     }
     if d.waited > 0 {
         out.push(format!("{} waited for room, {} in all.", commands(d.waited), long(d.seconds)));
@@ -101,10 +108,12 @@ mod tests {
 2026-12-24 01:01:00  cargo test waited 100 s, other heavy jobs were already running
 2026-12-24 01:02:00  pytest waited 80 s, memory was almost out
 2026-12-24 01:03:00  slowed kaggle (pid 5, 39 MB): memory is getting tight
+2026-12-24 01:03:30  the Mac was warm for 600 s, and is cool again
 2026-12-24 01:04:00  refused one more agent: memory is running out";
         let d = add_up(log.lines());
-        assert_eq!(d, Day { waited: 2, seconds: 180, slowed: 1, paused: 1, refused: 1, trouble: 1 });
-        assert_eq!(sentences(&d)[1], "2 heavy commands waited for room, 3 minutes in all.");
+        assert_eq!(d, Day { waited: 2, seconds: 180, slowed: 1, paused: 1, refused: 1, warm: 600, trouble: 1 });
+        assert_eq!(sentences(&d)[1], "It was warm for 10 minutes in all.");
+        assert_eq!(sentences(&d)[2], "2 heavy commands waited for room, 3 minutes in all.");
         assert!(sentences(&Day::default()).is_empty());
     }
 }

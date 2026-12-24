@@ -3,7 +3,7 @@ use crate::{
     agents::{self, App},
     balance,
     bars::{self, ink, Cells, Hue, Ink, PAST, WIDE},
-    guard, jobs, keeper, lists, mac,
+    byhand, guard, jobs, keeper, lists, mac,
     policy::{self, Health},
     queue,
 };
@@ -147,6 +147,8 @@ impl Line {
 enum State {
     Working,
     Slowed,
+    /// By you, in this dashboard.
+    Held,
     Paused,
     /// Not started yet: `aheno hook` waits for room.
     Waiting,
@@ -158,6 +160,8 @@ struct Row {
     name: String,
     pid: i32,
     start: u64,
+    /// All of them, if there are several.
+    ids: Vec<mac::Id>,
     count: usize,
     /// Percent of the whole Mac, so jobs add up to the CPU line.
     cpu: f32,
@@ -177,6 +181,7 @@ impl Row {
             State::Working if self.cpu < BUSY && self.mem >> 20 >= BIG => (format!("{:.1} GB", self.mem as f32 / 1e9), SOFT),
             State::Working => (format!("{:.0}%", self.cpu), SOFT),
             State::Slowed => ("slowed".into(), ink(Hue::Amber, 0.8)),
+            State::Held => ("you paused".into(), ink(Hue::Red, 0.95)),
             State::Paused => ("paused".into(), ink(Hue::Red, 0.95)),
             State::Waiting => ("waiting".into(), DIM),
         }
@@ -205,6 +210,8 @@ fn group(jobs: Vec<Row>, limit: usize) -> (Vec<Row>, Count) {
             State::Working => count.running += 1,
             State::Slowed => (count.running, count.slowed) = (count.running + 1, count.slowed + 1),
             State::Waiting => count.waiting += 1,
+            // Listed, or you could not let it go on.
+            State::Held => count.paused += 1,
             State::Paused => {
                 count.paused += 1;
                 continue;
@@ -213,6 +220,7 @@ fn group(jobs: Vec<Row>, limit: usize) -> (Vec<Row>, Count) {
         match rows.iter_mut().find(|r| (&r.name, r.state, r.local) == (&j.name, j.state, j.local)) {
             Some(r) => {
                 r.count += 1;
+                r.ids.extend(j.ids);
                 r.cpu += j.cpu;
                 r.mem += j.mem;
                 (r.start, r.pid) = (r.start, r.pid).min((j.start, j.pid));
@@ -220,7 +228,7 @@ fn group(jobs: Vec<Row>, limit: usize) -> (Vec<Row>, Count) {
             None => rows.push(j),
         }
     }
-    rows.sort_by_key(|r| std::cmp::Reverse((r.cpu * 80.0) as u64 + (r.mem >> 20)));
+    rows.sort_by_key(|r| std::cmp::Reverse((r.state == State::Held, (r.cpu * 80.0) as u64 + (r.mem >> 20))));
     count.more = rows.iter().skip(limit).map(|r| r.count).sum();
     rows.truncate(limit);
     rows.sort_by_key(|r| (r.state, r.start, r.pid));
@@ -241,6 +249,8 @@ struct View {
     count: Count,
     /// Stays open until you close it.
     live: bool,
+    /// The job you selected with the arrow keys.
+    pick: Option<mac::Id>,
 }
 
 pub fn heat(level: u64) -> &'static str {
@@ -308,12 +318,12 @@ fn draw(v: &View, frame: usize, space: (usize, usize)) -> Vec<Cells> {
         let pace = match r.state {
             State::Working => frame,
             State::Slowed => frame / 4,
-            State::Paused | State::Waiting => 0,
+            State::Held | State::Paused | State::Waiting => 0,
         };
         let mut cells = bars::train(r.cpu, pace, wide);
         let dim = match r.state {
             State::Working | State::Slowed => 1.0,
-            State::Paused => 0.45,
+            State::Held | State::Paused => 0.45,
             State::Waiting => 0.5 + (frame as f32 * 0.2417).sin() * 0.25,
         };
         cells.iter_mut().for_each(|c| c.ink.light *= dim);
@@ -323,6 +333,10 @@ fn draw(v: &View, frame: usize, space: (usize, usize)) -> Vec<Cells> {
         };
         let (value, i) = r.value();
         parts[3].push(row(&name, if r.state == State::Working { BRIGHT } else { SOFT }, cells, &value, i).dimmed(r.light));
+        if v.pick.is_some_and(|id| r.ids.contains(&id)) {
+            let line = parts[3].last_mut().expect("just added");
+            line.0[0] = bars::cell('›', BRIGHT);
+        }
     }
     if c.more > 0 {
         parts[3].push(Line::default().say(2, &format!("+ {} more", c.more), DIM));
@@ -341,8 +355,18 @@ fn draw(v: &View, frame: usize, space: (usize, usize)) -> Vec<Cells> {
     if v.live {
         // On the same line if it fits, and never cut off.
         let used = foot[0].0.len();
-        if used + CLOSE.len() + 2 <= columns {
-            foot[0].0.extend(bars::text(&format!(", {CLOSE}"), quiet));
+        let picked = v.rows.iter().find(|r| v.pick.is_some_and(|id| r.ids.contains(&id)));
+        let hint = match picked.map(|r| r.state) {
+            _ if v.guard != "on" => "",
+            Some(State::Held) => "p lets it go on, ",
+            Some(State::Waiting) => "",
+            Some(_) => "p pauses it, ",
+            None if v.rows.is_empty() => "",
+            None => "↑↓ pick a job, ",
+        };
+        let fits = |t: &String| used + t.chars().count() + 2 <= columns;
+        if let Some(text) = [format!("{hint}{CLOSE}"), CLOSE.into()].into_iter().find(fits) {
+            foot[0].0.extend(bars::text(&format!(", {text}"), quiet));
         } else {
             foot = vec![Line::default().say(2, CLOSE, quiet)];
             if space > 20 {
@@ -411,6 +435,7 @@ fn look(gap: Duration, services: &jobs::Services) -> View {
     let table = agents::processes();
     // Other programs pause and slow things too. Only ours count as held back.
     let ours: HashSet<mac::Id> = keeper::touched().into_iter().collect();
+    let by_hand = byhand::read();
     let (cpu, nanos) = (mac::cpu_percent(ticks, mac::cpu_ticks()), start.elapsed().as_nanos().max(1) as u64);
     let whole = nanos * cores.len().max(1) as u64;
     let mut found: Vec<Row> = find(&table)
@@ -419,6 +444,7 @@ fn look(gap: Duration, services: &jobs::Services) -> View {
         .map(|w| {
             let old = before.iter().find(|b| b.id == w.id).map_or(w.cpu_ns, |b| b.cpu_ns);
             let state = match table.get(&w.id.pid) {
+                Some(p) if p.stopped && by_hand.contains(&w.id) => State::Held,
                 Some(p) if p.stopped => State::Paused,
                 Some(p) if p.slowed && ours.contains(&w.id) => State::Slowed,
                 _ => State::Working,
@@ -428,6 +454,7 @@ fn look(gap: Duration, services: &jobs::Services) -> View {
                 name: w.name,
                 pid: w.id.pid,
                 start: w.id.start,
+                ids: vec![w.id],
                 count: 1,
                 cpu: cpu.min(100.0),
                 mem: w.mem,
@@ -442,6 +469,7 @@ fn look(gap: Duration, services: &jobs::Services) -> View {
         name,
         pid: id.pid,
         start: id.start,
+        ids: vec![id],
         count: 1,
         cpu: 0.0,
         mem: 0,
@@ -465,6 +493,7 @@ fn look(gap: Duration, services: &jobs::Services) -> View {
         rows,
         count,
         live: false,
+        pick: None,
     }
 }
 
@@ -480,7 +509,7 @@ pub fn status_json() {
     let state = |r: &Row| match r.state {
         State::Working => "running",
         State::Slowed => "slowed",
-        State::Paused => "paused",
+        State::Held | State::Paused => "paused",
         State::Waiting => "waiting",
     };
     let jobs: Vec<_> = v
@@ -600,6 +629,7 @@ fn demo(second: usize) -> View {
             name: name.into(),
             pid,
             start: pid as u64,
+            ids: vec![mac::Id { pid, start: pid as u64 }],
             count: 1,
             cpu: cpu as f32,
             mem: mb << 20,
@@ -636,6 +666,7 @@ fn demo(second: usize) -> View {
         rows,
         count,
         live: false,
+        pick: None,
     }
 }
 
@@ -673,6 +704,7 @@ pub fn top(pretend: bool) -> io::Result<()> {
     let mut target: Option<View> = None;
     let mut past = vec![];
     let mut frame = 0;
+    let (mut pick, mut missing) = (None, 0);
     let result = loop {
         let typed = keys.read();
         if QUIT.load(Ordering::Relaxed) || Keys::quit(&typed) {
@@ -695,7 +727,20 @@ pub fn top(pretend: bool) -> io::Result<()> {
             target = Some(v);
         }
         if let Some(t) = &target {
-            let view = glide(shown.as_ref(), t, &past);
+            let mut view = glide(shown.as_ref(), t, &past);
+            if !pretend && t.guard == "on" {
+                // A job that just went on is idle for a moment, and not listed. Wait for it.
+                match choose(&t.rows, pick, &typed) {
+                    None if pick.is_some() && missing < 40 => missing += 1,
+                    now => (pick, missing) = (now, 0),
+                }
+                let row = t.rows.iter().find(|r| pick.is_some_and(|id| r.ids.contains(&id)));
+                if let Some(r) = row.filter(|r| r.state != State::Waiting && typed.contains(&b'p')) {
+                    // The guard sees it within a second.
+                    let _ = byhand::set(&r.ids, r.state != State::Held);
+                }
+                view.pick = pick;
+            }
             let lines = draw(&view, frame, size());
             // Clear the rest of each line instead of the screen, so nothing flickers.
             let body = lines.iter().map(|l| p.line(l)).collect::<Vec<_>>().join("\x1b[K\r\n");
@@ -710,6 +755,21 @@ pub fn top(pretend: bool) -> io::Result<()> {
     let _ = write!(out, "{CLOSE_SCREEN}");
     let _ = out.flush();
     result
+}
+
+/// The selected job after these keys. It stays selected when rows move.
+fn choose(rows: &[Row], pick: Option<mac::Id>, keys: &[u8]) -> Option<mac::Id> {
+    let mut at = pick.and_then(|id| rows.iter().position(|r| r.ids.contains(&id)));
+    let last = rows.len().checked_sub(1)?;
+    for key in keys.windows(3).filter(|k| k[0] == 27 && b"[O".contains(&k[1])) {
+        at = match (key[2], at) {
+            (b'A', None) => Some(last),
+            (b'A', Some(n)) => Some(n.saturating_sub(1)),
+            (b'B', n) => Some(n.map_or(0, |n| (n + 1).min(last))),
+            _ => at,
+        };
+    }
+    at.map(|n| pick.filter(|id| rows[n].ids.contains(id)).unwrap_or(rows[n].ids[0]))
 }
 
 /// Moves the bars part of the way to the newest reading, so they glide.
@@ -754,7 +814,18 @@ mod tests {
     use super::*;
 
     fn row(name: &str, pid: i32, state: State) -> Row {
-        Row { name: name.into(), pid, start: pid as u64, count: 1, cpu: 22.0, mem: 1200 << 20, state, local: false, light: 1.0 }
+        Row {
+            name: name.into(),
+            pid,
+            start: pid as u64,
+            ids: vec![mac::Id { pid, start: pid as u64 }],
+            count: 1,
+            cpu: 22.0,
+            mem: 1200 << 20,
+            state,
+            local: false,
+            light: 1.0,
+        }
     }
     fn app(name: &str, agents: usize, busy: usize) -> App {
         App { name: name.into(), agents, busy, mem: 600 << 20, cpu: 12.0 }
@@ -775,6 +846,7 @@ mod tests {
             ],
             count: Count { running: 3, paused: 24, waiting: 1, slowed: 1, more: 2 },
             live: false,
+            pick: None,
         }
     }
     fn plain(v: &View, space: usize) -> Vec<String> {
@@ -865,6 +937,20 @@ mod tests {
         assert!(now.rows.len() == 2 && now.rows[0].light < 1.0);
         (0..10).for_each(|_| now = glide(Some(&now), &empty, &[]));
         assert!(now.rows.is_empty());
+    }
+    #[test]
+    fn arrow_keys_pick_a_job_and_the_way_to_let_it_go_on_is_shown() {
+        let rows = [row("a", 1, State::Working), row("b", 2, State::Held), row("c", 3, State::Working)];
+        let id = |n: i32| Some(mac::Id { pid: n, start: n as u64 });
+        assert_eq!((choose(&rows, None, b"x"), choose(&rows, None, b"\x1b[B")), (None, id(1)));
+        assert_eq!((choose(&rows, id(1), b"\x1b[B\x1b[B\x1b[B"), choose(&rows, id(2), b"\x1bOA")), (id(3), id(1)));
+        assert_eq!(choose(&rows, id(9), b""), None, "it has ended");
+        assert_eq!(choose(&[], id(1), b"\x1b[B"), None);
+        let v = View { rows: rows.to_vec(), live: true, strict: false, pick: id(2), ..view() };
+        let text = plain(&v, 99);
+        assert!(text.iter().any(|l| l.starts_with("› b") && l.contains("you paused")), "{}", text.join("\n"));
+        assert!(text.last().unwrap().contains("p lets it go on, press q to close"));
+        assert_eq!(group(rows.to_vec(), 1).0[0].name, "b", "always listed, or you could not let it go on");
     }
     #[test]
     fn strange_names_cannot_garble_the_terminal() {

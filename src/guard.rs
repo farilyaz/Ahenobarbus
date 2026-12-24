@@ -2,6 +2,7 @@
 use crate::{
     agents::{self, App},
     alert::Alerts,
+    byhand,
     jobs::{self, Table, Work},
     keeper::Keeper,
     lists,
@@ -42,6 +43,8 @@ struct Held {
     unattended: bool,
     members: Vec<Id>,
     since: Instant,
+    /// A person paused it in the dashboard, so only a person lets it go on.
+    by_hand: bool,
 }
 impl Held {
     /// Memory that has to come back before it can really go on.
@@ -200,7 +203,7 @@ pub fn app_sizes(table: &Table) -> Vec<(String, u64)> {
     let mut sizes: HashMap<String, u64> = HashMap::new();
     for p in table.values() {
         if let Some(app) = agents::app_name(&mac::path(p.id.pid)) {
-            *sizes.entry(app.into()).or_default() += p.mem;
+            *sizes.entry(agents::nice_name(app).into()).or_default() += p.mem;
         }
     }
     let mut sizes: Vec<_> = sizes.into_iter().collect();
@@ -217,7 +220,7 @@ fn busiest_app(table: &Table, before: &HashMap<Id, u64>) -> Option<String> {
             *used.entry(app).or_default() += p.cpu_ns.saturating_sub(*was);
         }
     }
-    used.into_iter().filter(|(_, ns)| *ns > 0).max_by_key(|(_, ns)| *ns).map(|(app, _)| app.into())
+    used.into_iter().filter(|(_, ns)| *ns > 0).max_by_key(|(_, ns)| *ns).map(|(app, _)| agents::nice_name(app).into())
 }
 
 fn biggest_app(table: &Table) -> Option<(String, u64)> {
@@ -270,6 +273,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut late = Duration::ZERO;
     let mut strict = false;
     let mut last_health = None;
+    let mut warm = policy::Warm::default();
     let mut settling: Option<(Id, Instant)> = None;
     let mut theirs: HashMap<Id, Instant> = HashMap::new();
     let ram = mac::ram();
@@ -302,6 +306,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         swap.push_back((Instant::now(), vitals.swap_used));
         swap.retain(|(at, _)| at.elapsed() <= tick * 10);
         let growth = vitals.swap_used.saturating_sub(swap.iter().map(|s| s.1).min().unwrap_or(0));
+        if let Some(spell) = warm.see(vitals.thermal, Instant::now(), tick * 30).filter(|s| *s >= tick * 30) {
+            say(&format!("the Mac was warm for {} s, and is cool again", spell.as_secs()));
+        }
         let ticks_now = mac::cpu_ticks();
         let cpu_now = mac::cpu_percent(ticks, ticks_now);
         ticks = ticks_now;
@@ -412,6 +419,27 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             let may = |p: &mac::Proc| agents::app_name(&mac::path(p.id.pid)).is_some_and(|a| allowed.iter().any(|n| n == a));
             work.extend(jobs::locals(&table, &services, &may, me, uid, &mac::args, &crate::is_queued));
         }
+        if o.enforce {
+            let wanted = byhand::read();
+            let done: Vec<Id> = t.held.iter().filter(|(id, h)| h.by_hand && !wanted.contains(id)).map(|(id, _)| *id).collect();
+            for id in done {
+                let h = t.held.remove(&id).expect("listed");
+                say(&format!("resumed {}, as you asked", h.name));
+                recent.insert(id, Instant::now());
+                resume(&h, keeper)?;
+            }
+            for w in work.iter().filter(|w| wanted.contains(&w.id)) {
+                if let Some(h) = t.held.get_mut(&w.id) {
+                    h.by_hand = true;
+                } else if !w.stopped {
+                    let name = format!("{} (pid {}, {} MB)", w.name, w.id.pid, w.mem >> 20);
+                    say(&format!("paused {name}, as you asked"));
+                    let members = pause(w, keeper)?;
+                    let (local, unattended, since) = (w.local, w.unattended, Instant::now());
+                    t.held.insert(w.id, Held { name, local, unattended, members, since, by_hand: true });
+                }
+            }
+        }
         // Reasons can change every second. A hot Mac stays hot while memory is the bigger problem.
         let behind = !strict && (share.is_some() || vitals.thermal >= 2);
         let mut busiest: Option<(u64, &str)> = None;
@@ -509,7 +537,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 unslow(id, &t.slowed.remove(&id).expect("listed"), keeper)?;
             }
         }
-        list.extend(t.held.iter().map(|(id, h)| Job {
+        list.extend(t.held.iter().filter(|(_, h)| !h.by_hand).map(|(id, h)| Job {
             id: *id,
             paused_for: Some(h.since.elapsed()),
             room: Room::of(h.away(&table), ram / 100 * vitals.free_pct.max(0) as u64, ram, o.pause_below),
@@ -645,7 +673,10 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                         continue;
                     }
                     say(&format!("paused {name}: {}", state.why));
-                    t.held.insert(id, Held { name, local: w.local, unattended: w.unattended, members, since: Instant::now() });
+                    t.held.insert(
+                        id,
+                        Held { name, local: w.local, unattended: w.unattended, members, since: Instant::now(), by_hand: false },
+                    );
                 }
                 Action::Resume(id) => {
                     let h = t.held.remove(&id).expect("came from this list");

@@ -15,7 +15,7 @@ fn file() -> PathBuf {
     crate::home().join("paused")
 }
 
-fn parse(s: &str) -> Option<Id> {
+pub fn parse(s: &str) -> Option<Id> {
     let (pid, start) = s.split_once(' ')?;
     Some(Id { pid: pid.parse().ok()?, start: start.parse().ok()? })
 }
@@ -90,5 +90,6 @@ pub fn touched() -> Vec<Id> {
 
 /// `aheno resume`: last resort if even the keeper was killed.
 pub fn resume_all() -> usize {
+    crate::byhand::clear();
     restore(touched().into_iter())
 }

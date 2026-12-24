@@ -5,6 +5,7 @@ mod agents;
 mod alert;
 mod balance;
 mod bars;
+mod byhand;
 mod check;
 mod connect;
 mod consent;
@@ -73,15 +74,25 @@ fn apps(rest: &[String]) {
             println!("\n  Apps by memory. None is ever paused unless you allow it.\n");
             for (app, mem) in sizes.iter().filter(|(app, mem)| *mem >> 20 >= 100 || allowed.contains(app)).take(12) {
                 let note = if allowed.contains(app) { "may be paused" } else { "" };
-                println!("  {:>6} MB  {app:<28} {note}", mem >> 20);
+                println!("  {:>6} MB  {}", mem >> 20, format!("{app:<28} {note}").trim_end());
             }
             return println!("\n  aheno apps allow <name>     let it be paused when memory runs out\n  aheno apps forbid <name>    take that back\n");
         }
         [verb, name @ ..] if !name.is_empty() && (verb == "allow" || verb == "forbid") => {
             let name = name.join(" ");
             // Pausing these would hide the desktop, or the agents and their windows.
-            const NEVER: &[&str] =
-                &["Finder", "Dock", "loginwindow", "SystemUIServer", "Terminal", "iTerm", "Claude", "ChatGPT", "Codex"];
+            const NEVER: &[&str] = &[
+                "Finder",
+                "Dock",
+                "loginwindow",
+                "SystemUIServer",
+                "Terminal",
+                "iTerm",
+                "Claude",
+                "Claude Code",
+                "ChatGPT",
+                "Codex",
+            ];
             if verb == "forbid" {
                 allowed.retain(|a| !a.eq_ignore_ascii_case(&name));
             } else if let Err(e) = consent::need(
@@ -271,11 +282,14 @@ fn main() {
                 Err(e) => fail(&e.to_string()),
             }
         }
-        Some("uninstall") => match setup::forget().and_then(|notes| login::uninstall().map(|on| on || notes > 0)) {
-            Ok(true) => println!("ahenobarbus is off, and will no longer start at login."),
-            Ok(false) => println!("It was not installed."),
-            Err(e) => fail(&e.to_string()),
-        },
+        Some("uninstall") => {
+            byhand::clear();
+            match setup::forget().and_then(|notes| login::uninstall().map(|on| on || notes > 0)) {
+                Ok(true) => println!("ahenobarbus is off, and will no longer start at login."),
+                Ok(false) => println!("It was not installed."),
+                Err(e) => fail(&e.to_string()),
+            }
+        }
         Some("resume") => println!("resumed {} process(es)", keeper::resume_all()),
         Some("run") => {
             let (mut slots, mut wait) = (queue::default_slots(), 60);
