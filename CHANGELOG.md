@@ -7,7 +7,9 @@
 - When there is room, a command next to a running build starts after 0.2 seconds instead of one
 - A job paused for memory rests for at least 10 seconds. Before, the last one sometimes continued in the same second, which only moved memory around
 - When memory is short, jobs that nobody waits for pause first, and a build that an agent waits for goes on
-- Waiting commands start in the order in which they came
+- Waiting commands start in the order in which they came, but a short one may overtake a long one. The guard remembers how long each command takes. A long one still gets its turn, however many short ones come
+- Each Codex conversation that works counts as one agent when the CPU is shared. Before, all of them got one share together
+- The dashboard shows how much of the CPU each app with agents uses, and `aheno status --json` has it as `cpu_percent`
 - A build that just started counts with the memory it will need, so two big ones no longer start into the same free memory
 - Paused jobs stay paused while the guard updates itself. Before, all of them came back at once
 - `aheno log --today` names the commands that usually need the most memory

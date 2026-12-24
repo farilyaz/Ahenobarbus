@@ -337,6 +337,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut services = jobs::Services::new();
     let mut services_at: Option<Instant> = None;
     let mut agent_cpu: HashMap<Id, u64> = HashMap::new();
+    // One Codex program can be several agents.
+    let mut talks: HashMap<Id, usize> = HashMap::new();
     let mut agents_at = Instant::now();
     let mut apps: Vec<App> = vec![];
     let mut crowded = false;
@@ -445,6 +447,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             apps = agents::apps(&agent_cpu, &found, agents_at.elapsed().as_nanos() as u64);
             agents_at = Instant::now();
             agent_cpu = found.iter().map(|a| (a.id, a.cpu_ns)).collect();
+            talks = found.iter().map(|a| (a.id, a.writing.unwrap_or(1).max(1))).collect();
             let busy = apps.iter().map(|a| a.busy).sum::<usize>();
             if alerts.too_many(busy, o.max_agents) {
                 crowded = true;
@@ -512,7 +515,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         needs.retain(|id, (what, most)| {
             let runs = table.get(&id.pid).is_some_and(|p| p.id == *id);
             if let (false, Some((name, folder))) = (runs, what) {
-                let _ = crate::sizes::learn(name, folder, *most);
+                let since = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_micros() as u64);
+                let _ = crate::sizes::ran(name, folder, *most, since.saturating_sub(id.start) / 1_000_000);
             }
             runs
         });
@@ -597,7 +601,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             share = next;
             let whole = (since.as_nanos() as f32 * cores.len().max(1) as f32).max(1.0);
             let percent = |ns: u64| ns as f32 * 100.0 / whole;
-            let used = by_agent.drain().map(|(id, (all, full))| (id, Use { all: percent(all), full_speed: percent(full) }));
+            let used = by_agent.drain().map(|(id, (all, full))| {
+                (id, Use { all: percent(all), full_speed: percent(full), agents: talks.get(&id).copied().unwrap_or(1) })
+            });
             let used = used.collect();
             even = fair.state(total_cpu, &used, untouched, !t.slowed.is_empty());
             let moved = mac::swapped();

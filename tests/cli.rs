@@ -908,6 +908,42 @@ fn a_long_queue_of_one_agent_does_not_block_the_others() {
 }
 
 #[test]
+fn a_short_command_overtakes_a_long_one() {
+    let dir = fs::canonicalize(temp("short")).unwrap();
+    fs::write(dir.join("vitals"), HOT).unwrap();
+    fs::copy(BIN, dir.join("make")).unwrap();
+    let make = |secs: &str| format!("cd '{0}'\nAHENO_JOB=1 '{0}/make' run sleep {secs}", dir.display());
+    let _first = agent(&dir, "first", &make("3"));
+    sleep(Duration::from_millis(600));
+    // The first one that waits takes long, and the last one is quick. The others are unknown.
+    let times = |n: &str, secs: u32| {
+        let folder = dir.join(n);
+        fs::create_dir(&folder).unwrap();
+        format!("{secs}\t{}\tmake\n", folder.display())
+    };
+    fs::write(dir.join("times"), times("w1", 300) + &times("w4", 2)).unwrap();
+    let mut all: Vec<_> = (1..=4)
+        .map(|n| {
+            let input = format!(r#"{{"tool_name":"Bash","tool_input":{{"command":"make"}},"cwd":"{}/w{n}"}}"#, dir.display());
+            let kid = agent(
+                &dir,
+                &format!("w{n}"),
+                &format!(
+                    "echo '{input}' | '{BIN}' hook --slots 1 --max-wait 30 > /dev/null; echo {n} >> '{}/order'\n{}",
+                    dir.display(),
+                    make("0.4")
+                ),
+            );
+            sleep(Duration::from_millis(300));
+            kid
+        })
+        .collect();
+    all.iter_mut().for_each(|a| assert!(a.wait().unwrap().success()));
+    assert_eq!(fs::read_to_string(dir.join("order")).unwrap(), "4\n2\n3\n1\n");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_broken_hook_message_never_stops_a_command() {
     let dir = temp("odd");
     for text in ["", "{", "[]", r#"{"tool_name":"Bash"}"#, r#"{"tool_name":"Edit","tool_input":{"command":"make"}}"#] {

@@ -302,6 +302,9 @@ fn draw(v: &View, frame: usize, space: (usize, usize)) -> Vec<Cells> {
     for a in &v.apps {
         let i = if a.busy > 0 { BRIGHT } else { SOFT };
         let count = format!("{} agent{}", a.agents, if a.agents == 1 { "" } else { "s" });
+        // Who takes the most?
+        let share = format!("{count} {:.0}%", a.cpu);
+        let count = if a.cpu >= 1.0 && share.len() < VALUES { share } else { count };
         parts[2].push(row(&a.name, i, bars::agents(a.agents, a.busy, frame, wide), &count, DIM));
     }
     if v.apps.is_empty() {
@@ -465,7 +468,7 @@ fn look(gap: Duration, services: &jobs::Services) -> View {
         })
         .collect();
     found.retain(|r| r.cpu >= BUSY || r.mem >> 20 >= BIG || r.state != State::Working);
-    found.extend(balance::waiting().into_iter().map(|(id, name)| Row {
+    found.extend(balance::waiting().into_iter().map(|balance::Waiting { id, name, .. }| Row {
         name,
         pid: id.pid,
         start: id.start,
@@ -523,7 +526,10 @@ pub fn status_json() {
     let apps: Vec<_> = v
         .apps
         .iter()
-        .map(|a| serde_json::json!({ "name": a.name, "agents": a.agents, "working": a.busy, "memory_mb": a.mem >> 20 }))
+        .map(|a| {
+            serde_json::json!({ "name": a.name, "agents": a.agents, "working": a.busy,
+            "cpu_percent": a.cpu.round() as u32, "memory_mb": a.mem >> 20 })
+        })
         .collect();
     let out = serde_json::json!({
         "health": match now.health { Health::Calm => "fine", Health::Strained => "strained", Health::Danger => "danger" },

@@ -14,27 +14,33 @@ const ROOM: f32 = 50.0;
 /// Percent of the Mac an agent's jobs must use to count as working.
 const WORKING: f32 = 2.0;
 
-/// The most each agent may use. `used`: what each one uses now, `others`: everything else.
-fn limit(others: f32, used: &[f32]) -> f32 {
+/// The most each agent may use. `used`: what each program uses now, and for how many
+/// agents. `others`: everything else.
+fn limit(others: f32, used: &[(f32, usize)]) -> f32 {
     let mut used = used.to_vec();
-    used.sort_by(f32::total_cmp);
+    let each = |u: &(f32, usize)| u.0 / u.1 as f32;
+    used.sort_by(|a, b| each(a).total_cmp(&each(b)));
     let mut left = (100.0 - RESERVE - others).max(0.0);
-    for (i, u) in used.iter().enumerate() {
-        let each = left / (used.len() - i) as f32;
-        if *u > each {
-            return each;
+    let mut agents: usize = used.iter().map(|u| u.1).sum();
+    for u in used {
+        let most = left / agents as f32;
+        if each(&u) > most {
+            return most;
         }
-        left -= u; // It needs less, so the rest is for the others.
+        left -= u.0; // It needs less, so the rest is for the others.
+        agents -= u.1;
     }
     100.0
 }
 
 /// What the jobs of one agent use, in percent of the Mac.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Use {
     pub all: f32,
     /// Without those that are on the slower cores already.
     pub full_speed: f32,
+    /// Conversations that work at the same time. Each counts as one agent.
+    pub agents: usize,
 }
 
 #[derive(Default)]
@@ -64,12 +70,13 @@ impl Fair {
             let was = self.used.entry(*id).or_insert(*use_now);
             was.all += (use_now.all - was.all) * 0.3;
             was.full_speed += (use_now.full_speed - was.full_speed) * 0.3;
+            was.agents = use_now.agents.max(1);
         }
-        let used: Vec<f32> = self.used.values().map(|u| u.all).collect();
-        self.limit = limit((self.total - used.iter().sum::<f32>()).max(0.0), &used);
+        let used: Vec<_> = self.used.values().map(|u| (u.all, u.agents)).collect();
+        self.limit = limit((self.total - used.iter().map(|u| u.0).sum::<f32>()).max(0.0), &used);
         let working = self.working();
         // Also when your own apps fill the Mac, each agent may keep one core busy.
-        self.limit = self.limit.max(self.core.min((100.0 - RESERVE) / working.max(1) as f32));
+        self.limit = self.limit.max(self.core.min((100.0 - RESERVE) / self.agents().max(1) as f32));
         self.room = if self.total < ROOM || working < 2 { self.room + 1 } else { 0 };
         let s = |cause| Some(State { health: Health::Strained, cause, why: "every agent gets a fair share" });
         if untouched >= 300.0 {
@@ -85,12 +92,16 @@ impl Fair {
     pub fn working(&self) -> usize {
         self.used.values().filter(|u| u.all >= WORKING).count()
     }
+    /// The same, with every conversation.
+    fn agents(&self) -> usize {
+        self.used.values().filter(|u| u.all >= WORKING).map(|u| u.agents).sum()
+    }
     /// Does this agent use less than half of what an even split would give it?
     pub fn light(&self, agent: Id) -> bool {
         let working = self.working();
         let all: f32 = self.used.values().map(|u| u.all).sum();
-        let even = (100.0 - RESERVE - (self.total - all).max(0.0)).max(0.0) / working.max(1) as f32;
-        working >= 2 && self.used.get(&agent).is_some_and(|u| u.all < even / 2.0)
+        let even = (100.0 - RESERVE - (self.total - all).max(0.0)).max(0.0) / self.agents().max(1) as f32;
+        working >= 2 && self.used.get(&agent).is_some_and(|u| u.all < even * u.agents as f32 / 2.0)
     }
     /// One of its jobs just moved to the slower cores. Only as many move as it takes.
     /// True if that is not enough yet.
@@ -98,7 +109,7 @@ impl Fair {
         let most = self.most();
         self.used.get_mut(&agent).is_some_and(|u| {
             u.full_speed -= percent;
-            u.full_speed > most
+            u.full_speed > most * u.agents as f32
         })
     }
     /// What the jobs of one agent may use at full speed. They may fill its share of the fast
@@ -109,7 +120,7 @@ impl Fair {
     }
     /// Does this agent use clearly more than that?
     pub fn over(&self, agent: Id) -> bool {
-        self.used.get(&agent).is_some_and(|u| u.full_speed > self.most() * 1.1 + 1.0)
+        self.used.get(&agent).is_some_and(|u| u.full_speed > self.most() * u.agents as f32 * 1.1 + 1.0)
     }
 }
 
@@ -118,7 +129,7 @@ mod tests {
     use super::*;
 
     fn all(n: f32) -> Use {
-        Use { all: n, full_speed: n }
+        Use { all: n, full_speed: n, agents: 1 }
     }
     fn id(n: i32) -> Id {
         Id { pid: n, start: 1 }
@@ -126,12 +137,15 @@ mod tests {
 
     #[test]
     fn five_agents_share_what_is_left_and_unused_shares_go_to_the_others() {
+        let one = |used: &[f32]| used.iter().map(|u| (*u, 1)).collect::<Vec<_>>();
         // 20% other programs and 20% free leave 60% for five agents.
-        assert_eq!(limit(20.0, &[16.0; 5]), 12.0);
-        assert_eq!(limit(20.0, &[2.0, 2.0, 2.0, 2.0, 70.0]), 52.0);
-        assert_eq!(limit(20.0, &[10.0, 10.0]), 100.0, "enough for all, so no limit");
-        assert_eq!(limit(95.0, &[3.0, 2.0]), 0.0);
+        assert_eq!(limit(20.0, &one(&[16.0; 5])), 12.0);
+        assert_eq!(limit(20.0, &one(&[2.0, 2.0, 2.0, 2.0, 70.0])), 52.0);
+        assert_eq!(limit(20.0, &one(&[10.0, 10.0])), 100.0, "enough for all, so no limit");
+        assert_eq!(limit(95.0, &one(&[3.0, 2.0])), 0.0);
         assert_eq!(limit(0.0, &[]), 100.0);
+        // Four conversations in one program, next to a single agent.
+        assert_eq!(limit(0.0, &[(70.0, 4), (30.0, 1)]), 16.0);
     }
     #[test]
     fn only_the_greedy_one_has_to_give_way() {
@@ -147,7 +161,7 @@ mod tests {
         assert!(!some.moved(id(1), 15.0) && !some.over(id(1)), "the rest may stay");
         let mut f = some;
         // On the slower cores it uses less. It stays there while both work.
-        let now = HashMap::from([(id(1), Use { all: 48.0, full_speed: 10.0 }), (id(2), all(12.0))]);
+        let now = HashMap::from([(id(1), Use { all: 48.0, full_speed: 10.0, agents: 1 }), (id(2), all(12.0))]);
         (0..40).for_each(|_| _ = f.state(65, &now, 1.0, true));
         assert_eq!(f.state(65, &now, 1.0, true).unwrap().cause, Cause::Behind);
         assert_eq!(f.state(65, &now, 400.0, true), None, "nobody is there to keep it free for");
@@ -169,6 +183,16 @@ mod tests {
         (0..40).for_each(|_| _ = f.state(100, &now, 1.0, false));
         assert!(f.over(id(2)) && (0..4).all(|_| f.moved(id(2), 12.5)));
         assert!(!f.moved(id(2), 12.5), "two of its seven stay, so one fast core is free");
+    }
+    #[test]
+    fn every_conversation_counts_as_an_agent() {
+        let mut f = Fair::new(8, 8);
+        let now = HashMap::from([(id(1), Use { agents: 4, ..all(62.0) }), (id(2), all(37.0))]);
+        (0..40).for_each(|_| _ = f.state(100, &now, 1.0, false));
+        assert!(f.over(id(2)) && !f.over(id(1)), "four agents may use more than one");
+        let now = HashMap::from([(id(1), all(62.0)), (id(2), all(37.0))]);
+        (0..40).for_each(|_| _ = f.state(100, &now, 1.0, false));
+        assert!(f.over(id(1)) && !f.over(id(2)), "and it goes back when they are done");
     }
     #[test]
     fn one_agent_alone_may_use_the_mac() {

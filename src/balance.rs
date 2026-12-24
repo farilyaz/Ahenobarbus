@@ -420,6 +420,9 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64
 }
 
+/// Seconds a command counts with when we do not know it yet, and the most that count.
+const USUAL: u64 = 30;
+const LONG: u64 = 600;
 /// Milliseconds it takes to see how busy the CPU is.
 const FIRST: u64 = 200;
 /// Time between two commands that waited too long.
@@ -463,7 +466,14 @@ fn note(pid: u32) -> PathBuf {
 }
 
 /// Commands that are waiting for room: what they are, and who waits.
-pub fn waiting() -> Vec<(mac::Id, String)> {
+pub struct Waiting {
+    pub id: mac::Id,
+    pub name: String,
+    /// Seconds it usually runs.
+    takes: u64,
+}
+
+pub fn waiting() -> Vec<Waiting> {
     let Ok(dir) = fs::read_dir(crate::home().join("waiting")) else { return vec![] };
     dir.flatten()
         .filter_map(|f| {
@@ -472,7 +482,9 @@ pub fn waiting() -> Vec<(mac::Id, String)> {
             if id.is_none() {
                 let _ = fs::remove_file(f.path()); // It was stopped while waiting.
             }
-            Some((id?, fs::read_to_string(f.path()).ok()?))
+            let text = fs::read_to_string(f.path()).ok()?;
+            let (name, takes) = text.split_once('\n').unwrap_or((&text, ""));
+            Some(Waiting { id: id?, name: name.into(), takes: takes.parse().unwrap_or(USUAL) })
         })
         .collect()
 }
@@ -485,19 +497,22 @@ enum Turn {
 }
 
 /// Waits until the command may start.
-fn wait(name: &str, needs: Option<u64>, slots: usize, max: Duration) -> io::Result<Turn> {
-    let turn = wait_in_line(name, needs, slots, max);
+fn wait(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: Duration) -> io::Result<Turn> {
+    let turn = wait_in_line(name, needs, takes, slots, max);
     let _ = fs::remove_file(note(std::process::id()));
     turn
 }
 
-fn wait_in_line(name: &str, needs: Option<u64>, slots: usize, max: Duration) -> io::Result<Turn> {
+fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: Duration) -> io::Result<Turn> {
     let strict = mode::strict();
     let since = Instant::now();
     let first = scene();
     let mine = mac::id_of(std::process::id() as i32);
     // First come, first served. Whoever waits longer goes first.
-    let my_turn = || !waiting().iter().any(|(id, _)| mine.is_some_and(|me| (id.start, id.pid) < (me.start, me.pid)));
+    // First come, first served, but short ones may overtake: it counts when a command came
+    // plus how long it takes. A long one still gets its turn, however many short ones come.
+    let place = |id: mac::Id, takes: u64| (id.start + takes.min(LONG) * 1_000_000, id.pid);
+    let my_turn = || !waiting().iter().any(|w| mine.is_some_and(|me| place(w.id, w.takes) < place(me, takes)));
     if first.inside {
         return Ok(Turn::Go(None));
     }
@@ -507,24 +522,30 @@ fn wait_in_line(name: &str, needs: Option<u64>, slots: usize, max: Duration) -> 
         if why.is_none() {
             why = Some(reason);
             fs::create_dir_all(crate::home().join("waiting"))?;
-            fs::write(note(std::process::id()), name)?;
+            fs::write(note(std::process::id()), format!("{name}\n{takes}"))?;
         }
         thread::sleep(Duration::from_millis(400));
         Ok(())
     };
     let ram = mac::ram();
-    let _line = loop {
-        let lock = if my_turn() { queue::try_lock("line")? } else { None };
-        match lock {
-            Some(f) => break Some(f),
-            None if strict && since.elapsed() >= max => return Ok(Turn::No("other heavy commands were ahead".into())),
-            None if since.elapsed() >= max + GIVE_UP => break None,
-            None => hold("other heavy commands were ahead".into())?,
-        }
-    };
+    let mut line = None;
     let mut meters: HashMap<mac::Id, Meter> = HashMap::new();
     let (mut ticks, mut ticks_at, mut spare, mut measured) = (mac::cpu_ticks(), Instant::now(), false, false);
     loop {
+        let late = since.elapsed() >= max + GIVE_UP;
+        if line.is_some() && !my_turn() {
+            line = None; // A shorter one came.
+        }
+        if line.is_none() && !late {
+            line = if my_turn() { queue::try_lock("line")? } else { None };
+            if line.is_none() {
+                if strict && since.elapsed() >= max {
+                    return Ok(Turn::No("other heavy commands were ahead".into()));
+                }
+                hold("other heavy commands were ahead".into())?;
+                continue;
+            }
+        }
         // The first look only needs to be long enough to be right.
         if ticks_at.elapsed() >= Duration::from_millis(if measured { 1000 } else { FIRST }) {
             measured = true;
@@ -625,7 +646,9 @@ pub fn hook(slots: usize, max: Duration) {
     }
     let since = Instant::now();
     let start = input["cwd"].as_str().map(PathBuf::from).or_else(|| env::current_dir().ok()).unwrap_or_default();
-    let turn = wait(&name, sizes::expect(&name, &folder(line, start)), slots, max);
+    let folder = folder(line, start);
+    let takes = sizes::takes(&name, &folder).unwrap_or(USUAL);
+    let turn = wait(&name, sizes::expect(&name, &folder), takes, slots, max);
     let seconds = since.elapsed().as_secs().max(1);
     let why = match turn {
         Ok(Turn::Go(Some(why))) => why,

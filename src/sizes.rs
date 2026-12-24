@@ -1,12 +1,16 @@
 //! How much memory a heavy command usually needs, so that it starts when that much is
-//! free. The guard measures it, per folder, and only this Mac ever sees it.
+//! free, and how long it takes, so that short ones go first. The guard measures it, per folder, and only this Mac ever sees it.
 use std::{fs, io, path::Path};
 
 /// Commands to remember. The oldest are forgotten first.
 const MOST: usize = 200;
 
-fn file() -> std::path::PathBuf {
-    crate::home().join("sizes")
+fn file(name: &str) -> std::path::PathBuf {
+    crate::home().join(name)
+}
+fn learn(what: &str, key: &str, n: u64) -> io::Result<()> {
+    let text = fs::read_to_string(file(what)).unwrap_or_default();
+    fs::write(file(what), learned(&text, key, n))
 }
 
 /// One line each: megabytes, folder, command. Tabs cannot be in the way in a name.
@@ -26,19 +30,24 @@ fn learned(text: &str, key: &str, mb: u64) -> String {
     lines.iter().map(|l| format!("{l}\n")).collect::<String>() + &format!("{mb}\t{key}\n")
 }
 
-pub fn learn(name: &str, folder: &Path, bytes: u64) -> io::Result<()> {
-    let text = fs::read_to_string(file()).unwrap_or_default();
-    fs::write(file(), learned(&text, &key(name, folder), bytes >> 20))
+/// What it used at most, and for how many seconds it ran.
+pub fn ran(name: &str, folder: &Path, bytes: u64, seconds: u64) -> io::Result<()> {
+    learn("sizes", &key(name, folder), bytes >> 20)?;
+    learn("times", &key(name, folder), seconds)
+}
+/// In seconds, if this command ran here before.
+pub fn takes(name: &str, folder: &Path) -> Option<u64> {
+    find(&fs::read_to_string(file("times")).ok()?, &key(name, folder))
 }
 
 /// In bytes, if this command ran here before.
 pub fn expect(name: &str, folder: &Path) -> Option<u64> {
-    find(&fs::read_to_string(file()).ok()?, &key(name, folder)).map(|mb| mb << 20)
+    find(&fs::read_to_string(file("sizes")).ok()?, &key(name, folder)).map(|mb| mb << 20)
 }
 
 /// The commands that need the most memory, for `aheno log --today`.
 pub fn biggest(n: usize) -> Vec<String> {
-    let text = fs::read_to_string(file()).unwrap_or_default();
+    let text = fs::read_to_string(file("sizes")).unwrap_or_default();
     list(&text, n)
 }
 
