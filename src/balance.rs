@@ -197,6 +197,14 @@ struct Scene {
     inside: bool,
 }
 
+/// Agents keep shells around that built something once, and now only wait for the next change.
+fn only_waits(shell: &mac::Proc, tree: &[&mac::Proc], now: u64) -> bool {
+    let age = now.saturating_sub(shell.id.start);
+    let cpu = tree.iter().map(|p| p.cpu_ns / 1000).sum::<u64>();
+    // A shell can also do the work itself.
+    age > 10_000_000 && cpu < age / 20 && tree.iter().all(|p| p.name == "sleep" || jobs::SHELLS.contains(&p.name.as_str()))
+}
+
 fn scene() -> Scene {
     let table = mac::processes();
     let kids = jobs::children(&table);
@@ -211,6 +219,9 @@ fn scene() -> Scene {
             if heavy_words(&mac::args(pid)).is_some() {
                 let all = jobs::tree(pid, &kids);
                 let parts = || all.iter().filter_map(|k| table.get(k));
+                if only_waits(p, &parts().collect::<Vec<_>>(), now()) {
+                    continue;
+                }
                 let (cpu_ns, stopped) = (parts().map(|k| k.cpu_ns).sum(), parts().any(|k| k.stopped));
                 running.push(Running { agent: a.id.pid, shell: p.id, cpu_ns, stopped });
                 counted.extend(all);
@@ -490,6 +501,20 @@ pub fn hook(slots: usize, max: Duration) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_shell_that_only_waits_is_no_build() {
+        let any = mac::processes().into_values().next().unwrap();
+        let program =
+            |start, name: &str, cpu_ns| mac::Proc { id: mac::Id { pid: 3, start }, name: name.into(), cpu_ns, ..any.clone() };
+        let waits = |start, name: &str, cpu_ns| {
+            let (shell, child) = (program(start, "zsh", 0), program(start, name, cpu_ns));
+            only_waits(&shell, &[&shell, &child], 60_000_000)
+        };
+        assert!(waits(1, "sleep", 9_000_000));
+        assert!(!waits(1, "cargo", 0));
+        assert!(!waits(1, "sh", 50_000_000_000), "it does the work itself");
+        assert!(!waits(55_000_000, "sleep", 0), "its build is about to start");
+    }
     #[test]
     fn knows_where_a_command_runs() {
         let at = |line: &str| folder(line, PathBuf::from("/no/such")).display().to_string();
