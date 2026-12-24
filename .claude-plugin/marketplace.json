@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "aheno",
-      "source": "./",
+      "source": "./plugin",
       "description": "Keeps your Mac responsive while many AI agents run"
     }
   ]

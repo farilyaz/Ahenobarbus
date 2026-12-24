@@ -113,7 +113,7 @@ If a job started with `aheno run` is paused, the agent sees `aheno: paused to pr
 
 **You decide what runs in the background.** When an agent runs `aheno setup`, `aheno install`, `aheno mode` or `aheno apps allow`, a window on your Mac asks you, and nothing changes until you click yes. Return means "Not now". After a no, agents cannot ask again for 10 minutes. Without a screen, for example over ssh, it refuses. This prevents accidents; it is not a security barrier.
 
-The skill in `skills/mac-freezing` tells agents when to suggest this tool and how to install it. It is also a Claude Code plugin: `/plugin install aheno --marketplace farilyaz/ahenobarbus`.
+The skill in `plugin/skills/mac-freezing` tells agents when to suggest this tool and how to install it. It is also a Claude Code plugin: `/plugin install aheno --marketplace farilyaz/ahenobarbus`.
 
 ## Taking turns
 
