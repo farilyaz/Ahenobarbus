@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - What you use goes first: when a full Mac struggles while you use it, agents' jobs move to the slower cores, so that your browser and apps stay smooth
 - Notices when macOS keeps moving memory to the disk, which makes a Mac slow long before memory counts as full, and pauses the newest big job
