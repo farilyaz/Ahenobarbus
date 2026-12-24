@@ -4,7 +4,9 @@
 
 **A load balancer for AI agents on your Mac.**
 
-Does your Mac lag or freeze with several Claude Code or Codex agents? This puts what you are using first.
+Does your Mac lag, freeze or overheat with several Claude Code or Codex agents? This command-line tool puts what you are using first.
+
+[aheno.xyz](https://aheno.xyz)
 
 [![CI](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml/badge.svg)](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
@@ -13,7 +15,7 @@ Does your Mac lag or freeze with several Claude Code or Codex agents? This puts 
 
 </div>
 
-Every agent starts its own builds, tests and scripts, and none of them knows about the others. ahenobarbus makes them share:
+Every agent starts its own builds, tests and scripts, and none of them knows about the others. ahenobarbus is a free macOS CLI that makes them share. The command is `aheno`:
 
 - **You first.** When your Mac struggles while you use it, agents' jobs make room on the fast cores for your browser and apps. They get full speed back when there is room, or when you leave.
 - **Wait.** Heavy commands stand in line until there is room.
@@ -46,7 +48,7 @@ It installs aheno and runs `aheno setup`. Your Mac then asks you for one click, 
 /plugin install aheno --marketplace farilyaz/ahenobarbus
 ```
 
-`aheno setup` also connects Claude Code and Codex, so that their heavy commands take turns. No account and no admin password, and it never goes online. `aheno uninstall` undoes everything.
+`aheno setup` also connects Claude Code and Codex, so that their heavy commands take turns. No account and no admin password, and it only goes online when you run `aheno update`. `aheno uninstall` undoes everything.
 
 ## Use
 
@@ -78,7 +80,7 @@ One run each. And while memory kept moving to the disk, a pretend app in front w
 
 ## More
 
-[How it works](docs/details.md) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/farilyaz/ahenobarbus/issues) · [MIT license](LICENSE)
+[Website](https://aheno.xyz) · [How it works](docs/details.md) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/farilyaz/ahenobarbus/issues) · [MIT license](LICENSE)
 
 If your Mac often hangs with agents, [tell me what happens](https://github.com/farilyaz/ahenobarbus/issues/new).
 
