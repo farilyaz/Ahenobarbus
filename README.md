@@ -48,7 +48,7 @@ It installs aheno and runs `aheno setup`. Your Mac then asks you for one click, 
 /plugin install aheno --marketplace farilyaz/ahenobarbus
 ```
 
-`aheno setup` also connects Claude Code and Codex, so that their heavy commands take turns. No account and no admin password, and it never goes online. `aheno uninstall` undoes everything.
+`aheno setup` also connects Claude Code and Codex, so that their heavy commands take turns. No account and no admin password, and it only goes online when you run `aheno update`. `aheno uninstall` undoes everything.
 
 ## Use
 

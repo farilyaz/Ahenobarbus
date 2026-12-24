@@ -2,10 +2,11 @@
 
 ## Unreleased
 
+- `aheno update` gets the newest version, when you ask for it. It never updates by itself
 - Jobs take turns by what fits in memory: a paused job continues when there is room for the memory it needs back, or when its time is up, and big ones one after the other. In a replay of three overloaded Macs this moves 59 to 71% less memory to and from the disk
 - The last big job no longer pauses and continues every few seconds because a small one, or one that another tool lets run now and then, takes its place for a moment
 - Setup is one question. The installer asks it, turns protection on and connects your agents
-- `aheno help` shows the four commands you need. `aheno help all` shows the rest
+- `aheno help` shows the five commands you need. `aheno help all` shows the rest
 - Heat no longer pauses jobs that already run on the slower cores, as that cools almost nothing. Only Intel Macs, and Macs close to shutting down, still do that
 - When a Mac is hot and short of memory, jobs no longer switch between fast and slow all the time
 - `aheno run` runs your command even if it cannot write its own files, for example on a full disk. Before, it refused

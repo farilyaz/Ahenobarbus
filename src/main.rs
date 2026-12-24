@@ -21,6 +21,7 @@ mod policy;
 mod queue;
 mod setup;
 mod ui;
+mod update;
 
 use std::{
     env,
@@ -171,7 +172,7 @@ fn main() {
         return print!("{}", help::about(command).unwrap_or(help::HELP.into()));
     }
     // An option nobody reads looks as if it worked.
-    let alone = ["top", "demo", "leftovers", "setup", "uninstall", "resume", "notify", "version", "--version", "-V"];
+    let alone = ["top", "demo", "leftovers", "setup", "uninstall", "resume", "notify", "update", "version", "--version", "-V"];
     if let (Some(command), Some(extra)) = (a.first().filter(|c| alone.contains(&c.as_str())), rest.first()) {
         fail(&format!("{command} takes nothing after it, but got {extra}. Try: aheno help"));
     }
@@ -196,6 +197,11 @@ fn main() {
             }
         }
         Some("notify") => alert::test(),
+        Some("update") => {
+            if let Err(e) = update::run() {
+                fail(&e.to_string());
+            }
+        }
         Some("leftovers") => leftovers(),
         Some("apps") => apps(rest),
         Some("mode") => {

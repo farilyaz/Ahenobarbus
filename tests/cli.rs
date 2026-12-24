@@ -493,6 +493,59 @@ fn one_yes_turns_everything_on_and_uninstall_leaves_nothing() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// The pretend releases are files, and no home folder here has a login service, so the
+/// real guard of this Mac is never touched.
+#[test]
+fn update_installs_only_what_is_newer_and_undamaged() {
+    let dir = temp("update");
+    let (bin, shop) = (dir.join("bin"), dir.join("shop"));
+    let cellar = dir.join("brew/Cellar/aheno/0.1.0/bin");
+    for d in [&bin, &shop, &cellar, &dir.join("brew/bin")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let ours = bin.join("aheno");
+    fs::copy(BIN, &ours).unwrap();
+    fs::write(shop.join("aheno"), "#!/bin/sh\necho aheno 99.0.0\n").unwrap();
+    let pack =
+        "chmod +x aheno; for c in arm64 x86_64; do f=aheno-$c.tar.gz; tar czf $f aheno; shasum -a 256 $f > $f.sha256; done";
+    sh(&format!("cd '{}'; {pack}", shop.display()));
+    let update = |program: &std::path::Path, latest: &str| {
+        let mut c = Command::new(program);
+        c.arg("update").env("HOME", &dir).env("AHENO_HOME", dir.join("own")).env("AHENO_TEST_LATEST", latest);
+        let out = c.env("AHENO_FROM", format!("file://{}", shop.display())).output().unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let version = || sh(&format!("'{}' --version", ours.display()));
+    let before = version();
+
+    for same_or_older in [env!("CARGO_PKG_VERSION"), "0.0.1"] {
+        let (ok, said) = update(&ours, same_or_older);
+        assert!(ok && said.contains("is the newest version"), "{said}");
+    }
+    assert!(!update(&ours, "<html>").0);
+    for c in ["arm64", "x86_64"] {
+        fs::write(shop.join(format!("aheno-{c}.tar.gz.sha256")), format!("{}  aheno-{c}.tar.gz\n", "0".repeat(64))).unwrap();
+    }
+    let (ok, said) = update(&ours, "99.0.0");
+    assert!(!ok && said.contains("damaged") && said.contains("You still have"), "{said}");
+    assert_eq!(version(), before);
+
+    sh(&format!("cd '{}'; {pack}", shop.display()));
+    let (ok, said) = update(&ours, "99.0.0");
+    assert!(ok && said.contains("Done"), "{said}");
+    assert_eq!(version(), "aheno 99.0.0\n");
+
+    // One from Homebrew is left to Homebrew.
+    let theirs = cellar.join("aheno");
+    fs::copy(BIN, &theirs).unwrap();
+    let brew = dir.join("brew/bin/brew");
+    fs::write(&brew, format!("#!/bin/sh\necho \"$@\" > '{}'\n", dir.join("asked").display())).unwrap();
+    sh(&format!("chmod +x '{}'", brew.display()));
+    assert!(update(&theirs, "99.0.0").0);
+    assert_eq!(fs::read_to_string(dir.join("asked")).unwrap(), "upgrade farilyaz/tap/aheno\n");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn asking_for_help_never_does_anything() {
     let dir = temp("help");

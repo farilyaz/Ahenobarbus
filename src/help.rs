@@ -5,6 +5,7 @@ pub const HELP: &str = "
     aheno setup        turn it on. One question, then you can forget about it
     aheno              how your Mac is doing, live. q closes it
     aheno log          what it did. --today sums it up
+    aheno update       get the newest version. It never updates by itself
     aheno uninstall    turn it off, and undo everything
 
   Agents: aheno help agents. Everything else: aheno help all
@@ -24,6 +25,7 @@ pub const ALL: &str = "
   PROTECT
     aheno setup              turn it on, and connect your agents. Asks once
     aheno install            only turn it on, now and after every login
+    aheno update             get the newest version. It never updates by itself
     aheno uninstall          turn it off, and undo the setup
     aheno mode [safe|strict] safe eases jobs before the Mac struggles, strict long before
     aheno apps               which apps may be paused as a last resort
@@ -78,6 +80,7 @@ const COMMANDS: &[&str] = &[
     "install",
     "setup",
     "uninstall",
+    "update",
     "guard",
     "mode",
     "apps",
