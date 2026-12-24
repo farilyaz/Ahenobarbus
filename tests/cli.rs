@@ -152,7 +152,7 @@ fn respects_jobs_another_tool_paused() {
 /// As on a real Mac, where such a job took the place of the last one for a moment, again and again.
 #[test]
 fn a_job_that_another_tool_lets_run_now_and_then_is_not_ours() {
-    let mut lab = Lab::new("theirs", 5);
+    let mut lab = Lab::new("theirs", 18);
     let job = lab.pid(1);
     assert!(job > 0, "0 would stop this test and everything around it");
     lab.guard(true);
