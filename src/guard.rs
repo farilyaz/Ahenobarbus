@@ -72,6 +72,8 @@ const STALL: Duration = Duration::from_millis(200);
 const LATE: Duration = Duration::from_millis(20);
 /// This long is close to a hang.
 const FREEZE: Duration = Duration::from_secs(2);
+/// Late enough for you to notice while you type.
+const LAG: Duration = Duration::from_millis(200);
 /// Checks that a crisis has to last before you hear about it. Holding jobs back
 /// often ends it sooner.
 const CRISIS: u32 = 10;
@@ -360,6 +362,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     // Since when it is hot while you use the Mac.
     let mut hot_since: Option<Instant> = None;
     let mut overload = policy::Overload::new();
+    let mut lagged_at: Option<Instant> = None;
     let mut storage_low = 0f32;
     let mut looked_at = Instant::now();
     let mut biggest_job: Option<(String, u64)> = None;
@@ -454,6 +457,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         let since_look = looked_at.elapsed().as_secs_f32() / tick.as_secs_f32();
         looked_at = Instant::now();
         freezes.retain(|at| at.elapsed() < Duration::from_secs(30));
+        if late >= LAG && !testing {
+            lagged_at = Some(Instant::now());
+        }
         if late >= FREEZE && !testing {
             freezes.push(Instant::now());
         }
@@ -480,7 +486,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         } else {
             crisis = None;
             let there = now.health == Health::Danger && mac::untouched() < HERE;
-            if overload.see(now, vitals.free_pct, there, since_look) {
+            let lags = lagged_at.is_some_and(|at| at.elapsed() < Duration::from_secs(10));
+            let felt = lags || vitals.level >= 4 || vitals.free_pct <= o.pause_below;
+            if overload.see(now, felt, there, since_look) {
                 let busy = apps.iter().map(|a| a.busy).sum::<usize>();
                 let who = if busy > 1 { format!("{busy} agents are working at once. ") } else { String::new() };
                 let gb = |mem: u64| mem as f64 / (1u64 << 30) as f64;
@@ -591,7 +599,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         hot_since = if hot { hot_since.or(Some(Instant::now())) } else { None };
         let too_hot = hot_since.is_some_and(|at| at.elapsed() >= tick * 60);
         let you_wait = here && (now.health, now.cause) == (Health::Danger, Cause::Memory);
-        biggest_job = work.iter().max_by_key(|w| w.mem).map(|w| (w.name.clone(), w.mem));
+        // Closing one that is paused would not help much.
+        biggest_job = work.iter().filter(|w| !t.held.contains_key(&w.id)).max_by_key(|w| w.mem).map(|w| (w.name.clone(), w.mem));
         let mut busiest: Option<(u64, &str)> = None;
         let (mut now_cpu, mut percents) = (HashMap::new(), HashMap::<Id, u64>::new());
         let mut list: Vec<Job> = vec![];

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A cool Mac with little to do no longer slows anything. aheno eases jobs before the Mac gets warm, and learned from heat how early. Heat from your own apps counted too, so that could sink to 20% of the fast cores, which one job reaches alone. Now it never sinks below 60%
+- The overload notification came while a quarter of the memory was free and aheno had just paused the big job. Now it only comes when memory is really almost gone, or when the Mac lags so much that you notice, for two minutes
 - On a Mac that was hot, slowed jobs stay slowed until it is cool again. Before, they got full speed as soon as it was only warm, and made it hot again, every two minutes
 - A command no longer waits for a job that has been running for ten minutes or more. That one would not be done soon anyway, so the wait was four minutes for nothing. Paused jobs do not count either
 - `aheno run` waited without a limit for the job before it, which could be a training that takes all day. A job now gives up its turn after ten minutes

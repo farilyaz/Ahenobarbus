@@ -135,9 +135,11 @@ impl Overload {
     pub fn new() -> Self {
         Self { bad: 0.0, told: false }
     }
-    /// `seconds` since the last look. True once, when it is time to say something.
-    pub fn see(&mut self, now: State, free_pct: i32, there: bool, seconds: f32) -> bool {
-        let bad = there && now.health == Health::Danger && (now.cause == Cause::Memory || free_pct <= 20);
+    /// `felt`: memory is really almost gone, or the Mac lags. Danger alone is not enough: bringing
+    /// back a big job keeps the disk busy too. `seconds` since the last look.
+    /// True once, when it is time to say something.
+    pub fn see(&mut self, now: State, felt: bool, there: bool, seconds: f32) -> bool {
+        let bad = there && felt && now.health == Health::Danger;
         // The Mac may have slept in between.
         let seconds = seconds.min(5.0);
         self.bad = (self.bad + if bad { seconds } else { -seconds }).clamp(0.0, Self::LONG * 2.0);
@@ -292,7 +294,9 @@ pub struct Budget {
 
 impl Budget {
     pub const START: f32 = 75.0;
-    const LEAST: f32 = 20.0;
+    /// Below this nothing is eased before the Mac is warm. Your own apps heat it too, so it
+    /// would learn to slow jobs on a cool Mac that has little to do.
+    const LEAST: f32 = 60.0;
     /// The gap between easing off and giving back, so it does not flip all the time.
     const GAP: f32 = 25.0;
 
@@ -301,7 +305,7 @@ impl Budget {
     }
     /// Below this there is room again.
     fn low(&self) -> f32 {
-        (self.limit - Self::GAP).max(10.0)
+        self.limit - Self::GAP
     }
     /// Once per second. True if the limit has changed.
     pub fn see(&mut self, fast: u32, thermal: u64) -> bool {
@@ -622,18 +626,23 @@ mod tests {
     fn an_overload_is_mentioned_once_and_only_when_it_lasts() {
         let (bad, hot) = (full(), v(1, 40, 2));
         let mut o = Overload::new();
-        assert!((0..119).all(|_| !o.see(bad, 12, true, 1.0)) && o.see(bad, 12, true, 1.0));
-        assert!((0..5000).all(|_| !o.see(bad, 12, true, 1.0)), "once is enough");
-        assert!((0..240).all(|_| !o.see(calm(), 60, true, 1.0)));
-        assert_eq!((0..500).filter(|_| o.see(bad, 12, true, 1.0)).count(), 1, "a new one");
+        assert!((0..119).all(|_| !o.see(bad, true, true, 1.0)) && o.see(bad, true, true, 1.0));
+        assert!((0..5000).all(|_| !o.see(bad, true, true, 1.0)), "once is enough");
+        assert!((0..240).all(|_| !o.see(calm(), false, true, 1.0)));
+        assert_eq!((0..500).filter(|_| o.see(bad, true, true, 1.0)).count(), 1, "a new one");
         let mut o = Overload::new();
-        assert!((0..5000).all(|i| !o.see(if i % 2 == 0 { bad } else { calm() }, 12, true, 1.0)), "it comes and goes");
-        assert!((0..5000).all(|_| !o.see(bad, 12, false, 1.0)), "nobody is there");
-        assert!((0..5000).all(|_| !o.see(hot, 40, true, 1.0)), "only hot, with enough memory");
-        assert_eq!((0..5000).filter(|i| o.see(if i % 3 == 0 { calm() } else { hot }, 15, true, 1.0)).count(), 1);
+        assert!((0..5000).all(|i| !o.see(if i % 2 == 0 { bad } else { calm() }, true, true, 1.0)), "it comes and goes");
+        assert!((0..5000).all(|_| !o.see(bad, true, false, 1.0)), "nobody is there");
+        assert!((0..5000).all(|_| !o.see(hot, false, true, 1.0)), "only hot, with enough memory");
+        let swaps = State { health: Health::Danger, cause: Cause::Memory, why: "swapping" };
+        assert!((0..5000).all(|_| !o.see(swaps, false, true, 1.0)), "busy with the disk, but there is memory and nothing lags");
+        assert_eq!((0..5000).filter(|i| o.see(if i % 3 == 0 { calm() } else { hot }, true, true, 1.0)).count(), 1);
         let mut o = Overload::new();
-        assert!((0..479).all(|_| !o.see(bad, 12, true, 0.25)) && o.see(bad, 12, true, 0.25), "looking more often is no reason");
-        assert!(!Overload::new().see(bad, 12, true, 9999.0), "it slept");
+        assert!(
+            (0..479).all(|_| !o.see(bad, true, true, 0.25)) && o.see(bad, true, true, 0.25),
+            "looking more often is no reason"
+        );
+        assert!(!Overload::new().see(bad, true, true, 9999.0), "it slept");
     }
     #[test]
     fn a_warm_mac_that_was_hot_is_still_cooling() {
@@ -1035,16 +1044,28 @@ mod tests {
     #[test]
     fn the_limit_learns_what_this_mac_can_take() {
         let mut b = Budget::new(75.0);
-        assert!(b.see(100, 1) && b.limit == 55.0, "heat lowers it at once");
-        (0..60).for_each(|_| _ = b.see(100, 1));
-        assert_eq!(b.limit, 35.0, "and further while it lasts");
+        assert!(b.see(100, 1) && b.limit == 60.0, "heat lowers it at once");
         (0..9000).for_each(|_| _ = b.see(100, 2));
-        assert_eq!(b.limit, 20.0, "but some always stays");
+        assert_eq!(b.limit, 60.0, "but some always stays");
+        let mut from_the_top = Budget::new(100.0);
+        (0..31).for_each(|_| _ = from_the_top.see(100, 1));
+        assert_eq!(from_the_top.limit, 70.0, "and further while it lasts");
         (0..5000).for_each(|_| _ = b.see(0, 0));
-        assert!(b.limit <= 25.0, "doing nothing proves nothing");
+        assert!(b.limit <= 65.0, "doing nothing proves nothing");
         let mut b = Budget::new(75.0);
         (0..5000).for_each(|_| _ = b.see(100, 0));
         assert_eq!(b.limit, 100.0, "a Mac that stays cool is soon left alone");
+    }
+    #[test]
+    fn a_cool_mac_with_little_to_do_gives_jobs_everything() {
+        // Learned by an older version, on a Mac that was often warm.
+        let mut b = Budget::new(20.0);
+        (0..3000).for_each(|_| _ = b.see(55, 0));
+        assert_eq!(b.state(false), None);
+        (0..200).for_each(|_| _ = b.see(30, 0));
+        assert_eq!(b.state(true), None, "and what was slowed gets its speed back");
+        (0..200).for_each(|_| _ = b.see(100, 0));
+        assert_eq!(b.state(false).unwrap().cause, Cause::Load, "a full load still eases off in time");
     }
     #[test]
     fn nothing_stays_slowed_too_long() {

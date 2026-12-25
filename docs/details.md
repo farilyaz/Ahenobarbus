@@ -46,7 +46,7 @@ macOS has no way to give a program a fixed percentage. So when an agent takes cl
 
 macOS only says that a Mac is warm once it already is. So ahenobarbus watches the fast cores, which make nearly all of the heat. Short bursts are free. If they stay busy, it eases jobs until they are not.
 
-How much a Mac can take depends on the Mac, so it learns. It starts at 75% of the fast cores. Every time macOS reports heat it allows 20 points less, and 10 less for each half minute that lasts, down to 20%. Every 10 minutes of hard work without heat it allows 5 more, up to 100%, which means no limit. `aheno mode` shows the number. It is in `~/.aheno/budget`; delete the file to start again.
+How much a Mac can take depends on the Mac, so it learns. It starts at 75% of the fast cores. Every time macOS reports heat it allows 20 points less, and 10 less for each half minute that lasts, down to 60%. So on a cool Mac with little to do, every job has full speed. Every 10 minutes of hard work without heat it allows 5 more, up to 100%, which means no limit. `aheno mode` shows the number. It is in `~/.aheno/budget`; delete the file to start again.
 
 It cannot promise that your Mac never gets warm: your own apps, charging and a hot room count too, and it leaves your apps alone.
 
@@ -144,7 +144,7 @@ While protection is on, pick a job in `aheno` with the arrow keys and press `p`.
 
 Slowing and pausing jobs happens in silence. You only hear about what aheno cannot solve alone, and it names the apps that use the most.
 
-**Your Mac is overloaded.** You are using it, and for about two minutes memory was running out, or it was hot with 20% or less of memory free, although jobs were held back already. Once, until that is over, and at most every three hours.
+**Your Mac is overloaded.** You are using it, and for about two minutes it really lagged or had 15% or less of its memory free, although jobs were held back already. A busy disk alone, or a job that is paused already, is no reason. Once, until that is over, and at most every three hours.
 
 **Storage is almost full.** Once below 10 GB, once below 5 and once below 2. After that it is silent until 15 GB are free again. It has to stay low for a minute, as builds need a lot for a moment.
 
