@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A command that only writes a file or runs a script with `<<EOF` no longer waits because of a word in that text. After a comment with an apostrophe, heavy commands are recognized again
+- While memory is only tight, small jobs are left alone, as holding them back frees nothing. In one day, 27 of 51 slowed jobs held less than 100 MB
 - A command that waits for much memory lets smaller ones pass that fit. It still starts after a minute at the latest, or once those ahead are through
 - Several `aheno run` commands that wait for each other no longer hold up the builds of other agents. Before, a build could wait two minutes for nothing
 - Recognizes heavy commands in loops and `if`, in Ruby, PHP, Elixir, Zig, Nix, Nx, Lerna and Hatch, `ffmpeg`, `cargo run`, `go run`, `docker compose build`, `pnpm --filter web test`, and scripts such as `./build.sh`. `make clean` and `make help` no longer wait

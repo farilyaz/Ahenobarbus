@@ -324,6 +324,8 @@ pub struct Job {
     pub unattended: bool,
     /// Holds enough memory that pausing it helps when memory runs out.
     pub big: bool,
+    /// Holds so much that holding it back helps before memory really runs out.
+    pub huge: bool,
     /// Belongs on the slower cores for now, whatever else is wrong: you are using the
     /// Mac, or it is hot.
     pub behind: bool,
@@ -424,6 +426,7 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
                     && (hot || load || Some(j.id) != keep)
                     && (j.over || state.cause != Cause::Fair)
                     && !j.light
+                    && (j.huge || state.cause != Cause::Memory)
             })
             .max_by_key(|j| (j.over, j.id.start));
         if let Some(job) = next {
@@ -434,7 +437,7 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
         // Pausing something idle would not cool anything.
         let helps = |j: &Job| match state.cause {
             Cause::Heat => (j.hungry || j.slowed_for.is_some()) && !j.local && !j.cool && !j.light,
-            Cause::Memory => j.big,
+            Cause::Memory => j.big && (j.huge || !short),
             _ => true,
         };
         let newest = jobs
@@ -503,6 +506,7 @@ mod tests {
             local: false,
             unattended: false,
             big: true,
+            huge: true,
             behind: false,
             cool: false,
             over: false,
@@ -524,6 +528,17 @@ mod tests {
     }
     fn full() -> State {
         v(4, 5, 0)
+    }
+    #[test]
+    fn small_jobs_are_left_alone_until_memory_runs_out() {
+        let small = |n| Job { huge: false, ..job(n, None) };
+        let state = |health, why| State { health, cause: Cause::Memory, why };
+        let jobs = [job(1, None), job(2, None), small(3)];
+        assert_eq!(decide(state(Health::Strained, "tight"), &jobs, MAX), Action::Slow(id(2)));
+        assert_eq!(decide(state(Health::Strained, "tight"), &[job(1, None), small(3)], MAX), Action::Wait);
+        assert_eq!(decide(state(Health::Danger, "swapping"), &jobs, MAX), Action::Pause(id(2)));
+        assert_eq!(decide(state(Health::Danger, "swapping"), &[job(1, None), small(3)], MAX), Action::Wait);
+        assert_eq!(decide(state(Health::Danger, CRITICAL), &jobs, MAX), Action::Pause(id(3)), "now everything counts");
     }
     #[test]
     fn a_pause_lasts_long_enough_to_help() {

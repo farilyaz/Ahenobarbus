@@ -116,12 +116,26 @@ fn commands(line: &str) -> Vec<Vec<String>> {
     let (mut all, mut words, mut word, mut open) = (vec![], vec![], String::new(), false);
     let mut quote = None;
     let mut chars = line.chars().peekable();
+    let mut texts: Vec<(String, bool)> = vec![];
     while let Some(c) = chars.next() {
         match (quote, c) {
             (Some(q), _) if c == q => quote = None,
             (Some('"') | None, '\\') => word.extend(chars.next()),
             (Some(_), _) => word.push(c),
             (None, '\'' | '"') => (quote, open) = (Some(c), true),
+            (None, '#') if !open && word.is_empty() => while chars.next_if(|c| *c != '\n').is_some() {},
+            // `python3 - <<'EOF'`: what follows is a text for that program.
+            (None, '<') if chars.next_if_eq(&'<').is_some() => {
+                if chars.next_if_eq(&'<').is_none() {
+                    while chars.next_if(|c| " \t-".contains(*c)).is_some() {}
+                    let mut end = String::new();
+                    while let Some(c) = chars.next_if(|c| !c.is_whitespace() && !";&|()<>".contains(*c)) {
+                        end.extend(Some(c).filter(|c| !"'\"\\".contains(*c)));
+                    }
+                    let shell = words.iter().any(|w: &String| jobs::SHELLS.contains(&w.rsplit('/').next().unwrap_or(w)));
+                    texts.push((end, shell));
+                }
+            }
             (None, _) if c.is_whitespace() || ";&|()".contains(c) => {
                 if open || !word.is_empty() {
                     words.push(std::mem::take(&mut word));
@@ -129,6 +143,18 @@ fn commands(line: &str) -> Vec<Vec<String>> {
                 }
                 if ![' ', '\t'].contains(&c) && !words.is_empty() {
                     all.push(std::mem::take(&mut words));
+                }
+                for (end, shell) in if c == '\n' { std::mem::take(&mut texts) } else { vec![] } {
+                    let rest: String = chars.clone().collect();
+                    let mut size = 0;
+                    let last = rest.split_inclusive('\n').find(|l| {
+                        size += l.chars().count();
+                        l.trim() == end
+                    });
+                    // Without an end it was something else, such as `$((1 << 4))`.
+                    if last.is_some() && !shell {
+                        chars.nth(size - 1);
+                    }
                 }
             }
             _ => word.push(c),
@@ -694,6 +720,30 @@ mod tests {
         assert!(!waits(1, "cargo", 0));
         assert!(!waits(1, "sh", 50_000_000_000), "it does the work itself");
         assert!(!waits(55_000_000, "sleep", 0), "its build is about to start");
+    }
+    #[test]
+    fn a_text_for_another_program_is_no_command() {
+        for line in [
+            "python3 - <<'E'\nmake\nE",
+            "cat > a.sh <<EOF\ncargo test\nEOF\nls",
+            "cat <<A <<B\nmake\nA\nmake\nB",
+            "ls # make\n# don't make",
+            "git commit -m 'x; make'",
+        ] {
+            assert_eq!(heavy(line), None, "{line}");
+        }
+        for line in [
+            "cat > a <<EOF\nit's\nEOF\nmake",
+            "python3 - <<E && make\nx\nE",
+            "bash <<'E'\nmake\nE",
+            "# don't wait\nmake",
+            "echo $((1 << 4))\nmake",
+            "cat <<< x\nmake",
+            "cat<<E\n\u{e9}\nE\nmake",
+        ] {
+            assert_eq!(heavy(line).as_deref(), Some("make"), "{line}");
+        }
+        assert_eq!(heavy("echo a#b; cargo test").as_deref(), Some("cargo test"));
     }
     #[test]
     fn recognizes_loops_languages_and_scripts() {
