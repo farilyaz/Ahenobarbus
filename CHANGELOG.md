@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The installer finds the right chip even when an agent runs it with a very short PATH. Before, an Apple Silicon Mac got the Intel version then, which works, but slower
+
 ## 0.3.1
 
 In short: every agent gets a fair share of the CPU, heavy commands wait in a fair line for the memory they need, setup is one question, and the guard itself needs about half the CPU. To get it, run the install line again, or `brew upgrade aheno`. From now on `aheno update` does it.

@@ -6,7 +6,7 @@ set -eu
 main() {
     [ "$(uname -s)" = Darwin ] || fail "this only works on a Mac."
     # The real chip, even in a terminal that runs through Rosetta.
-    case "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" in
+    case "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" in
         1) chip=arm64 ;;
         *) chip=x86_64 ;;
     esac
