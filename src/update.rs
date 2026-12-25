@@ -6,6 +6,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+const RELEASES: &str = "https://github.com/farilyaz/ahenobarbus/releases";
 const LATEST: &str = "https://github.com/farilyaz/ahenobarbus/releases/latest";
 /// Our own copy, so that no script from the internet runs. It checks what it downloads.
 const INSTALLER: &str = include_str!("../install.sh");
@@ -51,13 +52,17 @@ pub fn run() -> io::Result<()> {
         // Without a terminal it asks nothing. What was on stays on, and what was off stays off.
         None => Command::new("/bin/sh")
             .args(["-c", INSTALLER])
+            .env("AHENO_FROM", env::var("AHENO_FROM").unwrap_or(format!("{RELEASES}/download/v{newest}")))
             .env("AHENO_DIR", program.parent().expect("is in a folder"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .status()?
             .success(),
     };
-    if !done {
+    // GitHub's link to the newest files can lag behind for a while, so look at what is there now.
+    let is_new =
+        || Command::new(&program).arg("--version").output().is_ok_and(|o| o.stdout.ends_with(format!(" {newest}\n").as_bytes()));
+    if !done || (homebrew(&program).is_none() && !is_new()) {
         return Err(io::Error::other("the update did not work. You still have the version you had"));
     }
     println!("Done. Your settings are the same. What is new: {LATEST}");

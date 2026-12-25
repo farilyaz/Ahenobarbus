@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Installing is faster: the installer and the program come from aheno.xyz, and from GitHub if that does not answer. One of GitHub's four download addresses did not answer on some connections, and curl waited ten seconds for it
+- `aheno update` no longer says "Done" when it got an older version. GitHub's link to the newest files can lag behind a new release, so it now asks for that version by its number, and checks what it got
+
 ## 0.4.3
 
 In short: agents that ask now hear what is wrong and what aheno does about it. To get it: `aheno update`, or `brew upgrade aheno`.

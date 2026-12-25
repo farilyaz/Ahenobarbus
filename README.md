@@ -18,7 +18,7 @@ This small command-line tool makes them share, and keeps your Mac smooth for you
 ## Install
 
 ```sh
-curl -fsSL https://github.com/farilyaz/ahenobarbus/releases/latest/download/install.sh | sh
+curl -fsSL https://aheno.xyz/install.sh | sh
 ```
 
 One 0.3 MB download and one question. Or with Homebrew:

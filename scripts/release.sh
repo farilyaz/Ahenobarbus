@@ -23,4 +23,14 @@ AHENO_FROM="file://$temp" AHENO_DIR="$temp/bin" sh install.sh </dev/null | cat
 awk '/^## /{n++} n==1 && !/^## /' CHANGELOG.md >"$temp/notes.md"
 gh release create "v$version" dist/*.tar.xz dist/*.sha256 install.sh \
     --repo farilyaz/ahenobarbus --target "$(git rev-parse HEAD)" --title "v$version" --notes-file "$temp/notes.md"
+# The website hands out the same files, which is faster. Its repository is next to this one.
+site=${AHENO_SITE:-../site}
+if [ -d "$site/dl" ]; then
+    git -C "$site" pull -q --ff-only
+    cp dist/*.tar.xz dist/*.sha256 "$site/dl/"
+    cp install.sh "$site/install.sh"
+    git -C "$site" add dl install.sh
+    git -C "$site" commit -qm "aheno $version" -- dl install.sh
+    git -C "$site" push -q
+fi
 echo "Next, copy dist/aheno.rb to Formula/ in farilyaz/homebrew-tap."

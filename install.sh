@@ -10,14 +10,17 @@ main() {
         1) chip=arm64 ;;
         *) chip=x86_64 ;;
     esac
-    from="${AHENO_FROM:-https://github.com/farilyaz/ahenobarbus/releases/latest/download}"
     temp=$(mktemp -d)
     trap 'rm -rf "$temp"' EXIT
 
     echo "Downloading aheno for $chip..."
     file="aheno-$chip.tar.xz"
-    # Versions before 0.3.1 come as gz.
-    get "$file" 2>/dev/null || { file="aheno-$chip.tar.gz" && get "$file"; } || fail "could not download it. Nothing was installed."
+    # Our own site is faster. GitHub has the same files, in case the site does not answer.
+    if [ -n "${AHENO_FROM:-}" ]; then
+        get "$AHENO_FROM"
+    else
+        get https://www.aheno.xyz/dl 2>/dev/null || get https://github.com/farilyaz/ahenobarbus/releases/latest/download
+    fi || fail "could not download it. Nothing was installed."
     (cd "$temp" && shasum -a 256 -c "$file.sha256" >/dev/null 2>&1) || fail "the download is damaged. Nothing was installed."
     tar xf "$temp/$file" -C "$temp"
     "$temp/aheno" --version >/dev/null || fail "the program does not start on this Mac. Nothing was installed."
@@ -65,7 +68,7 @@ main() {
 # A server that does not answer costs two seconds, and then curl tries the next one.
 get() {
     curl -fsSL --fail-early --retry 3 --connect-timeout 4 \
-        "$from/$1" -o "$temp/$1" "$from/$1.sha256" -o "$temp/$1.sha256"
+        "$1/$file" -o "$temp/$file" "$1/$file.sha256" -o "$temp/$file.sha256"
 }
 
 # Adds one line to the file that your shell reads when a window opens.

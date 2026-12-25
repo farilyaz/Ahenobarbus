@@ -606,10 +606,8 @@ fn a_first_install_works_in_the_next_window() {
     let shop = dir.join("shop");
     fs::create_dir_all(&shop).unwrap();
     fs::copy(BIN, shop.join("aheno")).unwrap();
-    let pack = |end: &str, how: &str| {
-        let each = format!("f=aheno-$c.tar.{end}; tar {how} $f aheno; shasum -a 256 $f > $f.sha256");
-        sh(&format!("cd '{}'; rm -f *.tar.*; for c in arm64 x86_64; do {each}; done", shop.display()));
-    };
+    let each = "f=aheno-$c.tar.xz; tar cJf $f aheno; shasum -a 256 $f > $f.sha256";
+    sh(&format!("cd '{}'; for c in arm64 x86_64; do {each}; done", shop.display()));
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh");
     // Nothing here may restart a real guard.
     let (fake, called) = (dir.join("fake"), dir.join("called"));
@@ -632,7 +630,6 @@ fn a_first_install_works_in_the_next_window() {
         c.args(["-l", "-c", "aheno --version"]).env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin");
         c.output().unwrap().status.success()
     };
-    pack("xz", "cJf");
     fs::create_dir_all(dir.join("zsh")).unwrap();
     fs::write(dir.join("zsh/.zprofile"), "export MINE=1").unwrap();
     for _ in 0..2 {
@@ -642,8 +639,7 @@ fn a_first_install_works_in_the_next_window() {
     let profile = fs::read_to_string(dir.join("zsh/.zprofile")).unwrap();
     assert!(profile.starts_with("export MINE=1\n") && profile.lines().count() == 2, "{profile}");
 
-    // Versions before 0.3.1 were packed another way, and bash must keep reading the file it has.
-    pack("gz", "czf");
+    // bash must keep reading the file it has.
     fs::create_dir_all(dir.join("bash")).unwrap();
     fs::write(dir.join("bash/.profile"), "export MINE=1\n").unwrap();
     let (ok, said) = install("bash", "/bin/bash");
@@ -716,6 +712,11 @@ fn update_installs_only_what_is_newer_and_undamaged() {
     let (ok, said) = update(&ours, "99.0.0");
     assert!(ok && said.contains("Done"), "{said}");
     assert_eq!(version(), "aheno 99.0.0\n");
+
+    // The files are still those of an older version.
+    fs::copy(BIN, &ours).unwrap();
+    let (ok, said) = update(&ours, "99.0.1");
+    assert!(!ok && !said.contains("Done"), "{said}");
 
     // One from Homebrew is left to Homebrew.
     let theirs = cellar.join("aheno");
