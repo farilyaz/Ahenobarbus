@@ -129,7 +129,7 @@ pub fn run(slots: usize, max_wait: Duration, cmd: &[String]) -> io::Result<i32> 
     let nested = std::env::var_os("AHENO_JOB").is_some();
     // Without a place to write, for example on a full disk, nobody can take turns.
     // The command matters more.
-    let _turn = match nested {
+    let turn = match nested {
         true => None,
         false => turn(slots, max_wait).unwrap_or_else(|e| {
             eprintln!("aheno: not waiting for a turn: {}: {e}", crate::home().display());
@@ -144,6 +144,14 @@ pub fn run(slots: usize, max_wait: Duration, cmd: &[String]) -> io::Result<i32> 
         }
     };
     CHILD.store(child.id() as i32, Ordering::Relaxed);
+    // Others should not wait for hours. The guard slows or pauses this one when it has to.
+    if let Some(turn) = turn.filter(|_| !mode::strict()) {
+        let long = std::env::var("AHENO_TEST_LONG").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(long));
+            drop(turn);
+        });
+    }
     unsafe {
         // Ctrl-C already reaches the child through the terminal.
         libc::signal(libc::SIGINT, libc::SIG_IGN);

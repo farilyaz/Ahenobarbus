@@ -349,6 +349,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut evened: Option<Instant> = None;
     let mut others_moved = Instant::now();
     let mut told_stuck: Option<Instant> = None;
+    let mut cooling = policy::Cooling::default();
     let mut late = Duration::ZERO;
     let mut strict = false;
     let mut last_health = None;
@@ -580,7 +581,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             runs
         });
         // Reasons can change every second. A hot Mac stays hot while memory is the bigger problem.
-        let behind = !strict && (share.is_some() || even.is_some() || vitals.thermal >= 2);
+        let cooling = cooling.see(vitals.thermal, Instant::now(), tick * 600);
+        let behind = !strict && (share.is_some() || even.is_some() || cooling);
         // Typing that shows up seconds later is what we are here to prevent.
         // Asked only when something is held back, or has to be.
         let here = (now.health == Health::Danger || !t.held.is_empty()) && mac::untouched() < HERE;

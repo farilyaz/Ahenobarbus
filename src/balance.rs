@@ -316,6 +316,7 @@ pub fn heavy_words(words: &[String]) -> Option<String> {
 struct Running {
     agent: i32,
     shell: mac::Id,
+    name: String,
     cpu_ns: u64,
     stopped: bool,
     /// Memory that it usually needs and has not taken yet.
@@ -324,8 +325,8 @@ struct Running {
 
 struct Scene {
     running: Vec<Running>,
-    /// `aheno run` jobs that nobody above counted already.
-    queued: usize,
+    /// `aheno run` jobs that nobody above counted already, and when they started.
+    queued: Vec<(String, u64)>,
     agent: Option<i32>,
     /// We are inside a heavy job, so waiting for it would never end.
     inside: bool,
@@ -360,7 +361,7 @@ fn scene() -> Scene {
         while let Some(pid) = visit.pop() {
             let Some(p) = table.get(&pid).filter(|p| !jobs::is_agent(p)) else { continue };
             // Often a shell, but `zsh -c make` turns into `make` itself.
-            if heavy_words(&mac::args(pid)).is_some() {
+            if let Some(name) = heavy_words(&mac::args(pid)) {
                 let all = jobs::tree(pid, &kids);
                 let parts = || all.iter().filter_map(|k| table.get(k));
                 if only_waits(p, &parts().collect::<Vec<_>>(), now()) {
@@ -369,17 +370,21 @@ fn scene() -> Scene {
                 let (cpu_ns, stopped) = (parts().map(|k| k.cpu_ns).sum(), parts().any(|k| k.stopped));
                 let mem = parts().map(|k| k.mem).sum();
                 let coming = coming(p.id, mem);
-                running.push(Running { agent: a.id.pid, shell: p.id, cpu_ns, stopped, coming });
+                running.push(Running { agent: a.id.pid, shell: p.id, name, cpu_ns, stopped, coming });
                 counted.extend(all);
             } else {
                 visit.extend(kids.get(&pid).into_iter().flatten());
             }
         }
     }
-    let queued = table
-        .values()
-        .filter(|p| !testing && !counted.contains(&p.id.pid) && kids.contains_key(&p.id.pid) && crate::is_queued(p))
-        .count();
+    let started = |p: &&mac::Proc| !testing && !counted.contains(&p.id.pid) && crate::is_queued(p);
+    let queued = table.values().filter(started).filter_map(|p| {
+        // Without a child it is still waiting itself.
+        let job = kids.get(&p.id.pid)?.iter().filter_map(|k| table.get(k)).min_by_key(|k| k.id.start)?;
+        let paused = jobs::tree(job.id.pid, &kids).iter().filter_map(|k| table.get(k)).any(|k| k.stopped);
+        (!paused).then(|| (job.name.clone(), job.id.start))
+    });
+    let queued = queued.collect();
     let me = std::process::id() as i32;
     let mut up = table.get(&me);
     let mut agent = None;
@@ -429,6 +434,12 @@ fn weight(cores: Option<f32>, spare: bool, quiet_secs: u64) -> f32 {
         Some(c) if spare && c < 1.5 => 0.5,
         _ => 1.0,
     }
+}
+
+/// Something that ran for ten minutes will not be done soon, so waiting for it is no use.
+/// The guard slows or pauses it when the Mac needs that.
+fn endless(start: u64, now: u64) -> bool {
+    now.saturating_sub(start) >= LONG * 1_000_000
 }
 
 /// How many heavy jobs may run together. A calm Mac takes more than a strained one.
@@ -590,8 +601,11 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
         let vitals = mac::vitals();
         let state = policy::assess(vitals, 0, policy::PAUSE_BELOW);
         let roomy = spare && !strict && state.health == Health::Calm;
-        let mut busy = (s.queued + starting(&granted(), &s.running)) as f32;
-        for r in s.running.iter().filter(|r| !r.stopped) {
+        let queued: Vec<&str> =
+            s.queued.iter().filter(|(_, start)| strict || !endless(*start, now())).map(|(name, _)| name.as_str()).collect();
+        let mut busy = (queued.len() + starting(&granted(), &s.running)) as f32;
+        let ahead = |r: &&Running| !r.stopped && (strict || !endless(r.shell.start, now()));
+        for r in s.running.iter().filter(ahead) {
             let m = meters.entry(r.shell).or_insert_with(|| Meter::new(r.cpu_ns));
             m.read(r.cpu_ns);
             // Strict or strained means one at a time, however light it looks.
@@ -628,7 +642,14 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
         hold(match needs {
             _ if full => "memory was almost out".into(),
             Some(n) if short => format!("it usually needs {:.1} GB of memory, and that was not free", n as f64 / 1e9),
-            _ => "other heavy jobs were already running".into(),
+            _ => {
+                let mut names: Vec<&str> = s.running.iter().filter(ahead).map(|r| r.name.as_str()).chain(queued).collect();
+                names.sort();
+                names.dedup();
+                names.truncate(3);
+                let names = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
+                format!("other heavy jobs were already running{names}")
+            }
         })?;
         if short && takes_now.get() == takes && since.elapsed() < max {
             tell(LONG.max(takes) + 1)?;
@@ -718,6 +739,12 @@ mod tests {
         assert!(!waits(1, "cargo", 0));
         assert!(!waits(1, "sh", 50_000_000_000), "it does the work itself");
         assert!(!waits(55_000_000, "sleep", 0), "its build is about to start");
+    }
+    #[test]
+    fn nobody_waits_for_a_job_that_runs_for_hours() {
+        let minute = 60_000_000;
+        assert!(!endless(minute, 10 * minute) && endless(minute, 11 * minute));
+        assert!(!endless(5, 0), "a clock that jumps back");
     }
     #[test]
     fn a_text_for_another_program_is_no_command() {
@@ -880,7 +907,14 @@ mod tests {
     }
     #[test]
     fn a_command_let_through_counts_before_it_is_running() {
-        let run = |agent, start| Running { agent, shell: mac::Id { pid: 9, start }, cpu_ns: 0, stopped: false, coming: 0 };
+        let run = |agent, start| Running {
+            agent,
+            name: String::new(),
+            shell: mac::Id { pid: 9, start },
+            cpu_ns: 0,
+            stopped: false,
+            coming: 0,
+        };
         assert_eq!(starting(&[(100, 1), (110, 1), (100, 2)], &[]), 3);
         assert_eq!(starting(&[(100, 1), (110, 1), (100, 2)], &[run(1, 120), run(2, 50)]), 2);
         assert_eq!(starting(&[(100, 1)], &[run(1, 120)]), 0);

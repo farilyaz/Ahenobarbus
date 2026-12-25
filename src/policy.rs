@@ -102,6 +102,24 @@ pub fn crisis(v: Vitals, swap_growth: u64, stalls: usize) -> Option<(Cause, &'st
     }
 }
 
+/// A Mac that was hot is only cool again when macOS says so. "Warm" is where it gets to
+/// because jobs are slowed. Full speed at that moment makes it hot again within seconds.
+#[derive(Default)]
+pub struct Cooling(Option<Instant>);
+
+impl Cooling {
+    /// True while slowed jobs should stay slowed. Some Macs are always warm, so not for good:
+    /// `max` after it was last hot is enough.
+    pub fn see(&mut self, thermal: u64, now: Instant, max: Duration) -> bool {
+        match thermal {
+            0 => self.0 = None,
+            1 => {}
+            _ => self.0 = Some(now),
+        }
+        self.0.is_some_and(|at| now.duration_since(at) < max)
+    }
+}
+
 /// Notices when a Mac stays overloaded although jobs are held back already. Bad moments add
 /// up and good ones take away, as an overloaded Mac is not bad in every single second.
 pub struct Overload {
@@ -616,6 +634,20 @@ mod tests {
         let mut o = Overload::new();
         assert!((0..479).all(|_| !o.see(bad, 12, true, 0.25)) && o.see(bad, 12, true, 0.25), "looking more often is no reason");
         assert!(!Overload::new().see(bad, 12, true, 9999.0), "it slept");
+    }
+    #[test]
+    fn a_warm_mac_that_was_hot_is_still_cooling() {
+        let (start, s) = (Instant::now(), Duration::from_secs);
+        let mut c = Cooling::default();
+        let mut see = |thermal, at| c.see(thermal, start + s(at), s(600));
+        assert!(!see(1, 0), "it was never hot");
+        assert!(see(2, 10) && see(1, 80) && see(1, 600), "warm because jobs are slowed");
+        assert!(!see(0, 601) && !see(1, 610), "it was cool in between");
+        assert!(see(2, 700) && !see(1, 1300), "always warm is normal for this one");
+        // Slowed ones stay, also the oldest and after 90 seconds.
+        let slowed = |n| Job { slowed_for: Some(s(200)), behind: true, ..job(n, None) };
+        assert_eq!(decide(v(1, 80, 1), &[slowed(1), slowed(2)], MAX), Action::Wait);
+        assert_eq!(decide(calm(), &[slowed(1), slowed(2)], MAX), Action::Restore(id(1)));
     }
     #[test]
     fn low_storage_is_mentioned_once_per_step() {

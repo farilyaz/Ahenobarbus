@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On a Mac that was hot, slowed jobs stay slowed until it is cool again. Before, they got full speed as soon as it was only warm, and made it hot again, every two minutes
+- A command no longer waits for a job that has been running for ten minutes or more. That one would not be done soon anyway, so the wait was four minutes for nothing. Paused jobs do not count either
+- `aheno run` waited without a limit for the job before it, which could be a training that takes all day. A job now gives up its turn after ten minutes
+- `aheno log` names the jobs that a command waited for
 - `aheno update` and the installer no longer restart the guard by force, which let everything go on at once for a moment. It switches to the new version by itself. Updates from 0.4.1 and older still do it one last time
 
 ## 0.4.1

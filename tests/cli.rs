@@ -370,6 +370,22 @@ fn a_command_runs_even_if_we_cannot_write() {
 }
 
 #[test]
+fn a_job_that_runs_for_hours_gives_up_its_turn() {
+    let dir = temp("hours");
+    let long = |seconds: &str| {
+        let mut c = run_in(&dir, CALM);
+        c.env("AHENO_TEST_LONG", "1").args(["sleep", seconds]);
+        Kid(c.spawn().unwrap())
+    };
+    let _first = long("60");
+    sleep(Duration::from_millis(400));
+    let t = Instant::now();
+    assert!(run_in(&dir, CALM).arg("true").status().unwrap().success());
+    let waited = t.elapsed();
+    assert!(waited > Duration::from_millis(200) && waited < Duration::from_secs(20), "{waited:?}");
+}
+
+#[test]
 fn heavy_jobs_take_turns() {
     let dir = temp("turns");
     let log = dir.join("log");
