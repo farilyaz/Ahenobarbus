@@ -58,6 +58,8 @@ impl Held {
 const GRACE: Duration = Duration::from_secs(30);
 /// Seconds without a key or a mouse move until even the last big job may go on.
 const HERE: f64 = 120.0;
+/// A job that ran for this long is no command that an agent waits for impatiently.
+const LONG: Duration = Duration::from_secs(600);
 /// Things must stay calm this many ticks before we undo anything.
 const SETTLE: u32 = 10;
 /// Time between checks when things get tense, as a swarm needs only seconds.
@@ -531,7 +533,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         // Reasons can change every second. A hot Mac stays hot while memory is the bigger problem.
         let behind = !strict && (share.is_some() || even.is_some() || vitals.thermal >= 2);
         // Typing that shows up seconds later is what we are here to prevent.
-        let here = now.health == Health::Danger && mac::untouched() < HERE;
+        // Asked only when something is held back, or has to be.
+        let here = (now.health == Health::Danger || !t.held.is_empty()) && mac::untouched() < HERE;
         // The slower cores make little heat, but if a Mac stays hot, less has to run there too.
         let hot = now.health == Health::Danger && now.cause == Cause::Heat && here;
         hot_since = if hot { hot_since.or(Some(Instant::now())) } else { None };
@@ -588,6 +591,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     }),
                     local: w.local,
                     unattended: w.unattended,
+                    long: here && age(w.id.start) >= LONG,
                     big: w.mem >> 20 >= o.min_mb,
                     yields: you_wait && !w.local,
                     huge: o.min_mb == 0 || w.mem >= (o.min_mb << 20).max(ram / 25),
@@ -667,6 +671,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             starved: false,
             local: h.local,
             unattended: h.unattended,
+            long: here && age(id.start) >= LONG,
             big: true,
             huge: true,
             yields: you_wait && !h.local,

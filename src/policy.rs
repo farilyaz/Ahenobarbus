@@ -324,6 +324,8 @@ pub struct Job {
     pub local: bool,
     /// No agent or person waits for it, so its breaks may be longer.
     pub unattended: bool,
+    /// Has run for many minutes already, and you are using the Mac. A longer break is fine then.
+    pub long: bool,
     /// Holds enough memory that pausing it helps when memory runs out.
     pub big: bool,
     /// Holds so much that holding it back helps before memory really runs out.
@@ -375,7 +377,7 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     let turn = |j: &&Job| j.room == Room::Free || !settling;
     // Agents give up on a command after a while. Without one waiting, long turns are
     // better: every change of turns moves gigabytes between memory and disk.
-    let longest = |j: &Job| if j.unattended { max_pause * 5 } else { max_pause };
+    let longest = |j: &Job| if j.unattended || j.long { max_pause * 5 } else { max_pause };
     let calm = state.health == Health::Calm;
     let danger = state.health == Health::Danger;
     // Yours come back first.
@@ -513,6 +515,7 @@ mod tests {
             starved: false,
             local: false,
             unattended: false,
+            long: false,
             big: true,
             huge: true,
             yields: false,
@@ -570,6 +573,10 @@ mod tests {
         assert_eq!(decide(full(), &[you(job(1, None)), you(job(2, None))], MAX), Action::Pause(id(2)), "the last one last");
         assert_eq!(decide(full(), &[you(job(1, Some(60)))], MAX), Action::Wait, "and it stays away");
         assert_eq!(decide(full(), &[you(job(1, Some(90)))], MAX), Action::Resume(id(1)), "but not for good");
+        let long = |secs| Job { long: true, room: Room::Short, ..job(1, Some(secs)) };
+        let tight = State { health: Health::Strained, ..full() };
+        assert_eq!(decide(tight, &[job(2, None), long(90)], MAX), Action::Wait, "fewer turns move less memory");
+        assert_eq!(decide(tight, &[job(2, None), long(450)], MAX), Action::Resume(id(1)));
         assert_eq!(decide(full(), &[job(1, Some(60))], MAX), Action::Resume(id(1)), "you left");
         assert_eq!(decide(calm(), &[you(job(1, Some(60)))], MAX), Action::Resume(id(1)));
         let small = you(Job { huge: false, ..job(1, None) });

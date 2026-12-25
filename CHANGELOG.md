@@ -5,6 +5,7 @@
 In short: an overloaded Mac now stays usable while you type. All of this comes from one evening on a Mac that was hot, out of memory, and lagging with aheno on. To get it: `aheno update`, or `brew upgrade aheno`.
 
 - While you use the Mac and memory runs out, even the last big job makes room. Before, that one always went on, and could push everything else to the disk. When you have been away for two minutes, it goes on
+- A job that has run for ten minutes or more may rest for up to 7.5 minutes then, instead of 90 seconds. Every turn moves its memory from the disk and back
 - When the Mac stays hot for a minute while you use it, jobs take turns resting, one more every 15 seconds until it gets better. Before, aheno moved them to the slower cores and gave up
 - A slowed job stays slowed while the Mac is hot. Before, its agent looked like a small one then, so it got its full speed back after a few seconds, again and again
 - A job that continues after a pause does so on the slower cores while the Mac is hot, and not at full speed

@@ -32,7 +32,7 @@ There is no kernel extension, which would need weaker security settings and coul
 
 Jobs that nobody waits for, because their agent has ended and they have no terminal, count as agents' jobs. If memory is short they may pause for up to 7.5 minutes instead of 90 seconds, because changing turns often moves gigabytes to the disk and back.
 
-A paused job comes back when there is room for the memory it needs back, or when its time is up. Big ones come back one after the other, 10 seconds apart. While nobody uses the Mac, one big job always keeps running, so that something finishes. While you use it and memory is short, even that one makes room. It gets a turn every 90 seconds, or every 7.5 minutes if nobody waits for it, and goes on when you have been away for two minutes.
+A paused job comes back when there is room for the memory it needs back, or when its time is up. Big ones come back one after the other, 10 seconds apart. While nobody uses the Mac, one big job always keeps running, so that something finishes. While you use it and memory is short, even that one makes room. It gets a turn every 90 seconds, or every 7.5 minutes if nobody waits for it or it has run for ten minutes already, and goes on when you have been away for two minutes.
 
 If a Mac stays hot for a minute while you use it, the slower cores also have to do less: every 15 seconds one more job rests, until it gets better or one is left.
 
