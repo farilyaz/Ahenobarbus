@@ -909,6 +909,29 @@ fn a_greedy_agent_gives_way_and_a_small_one_keeps_its_speed() {
 }
 
 #[test]
+fn nothing_speeds_up_until_a_hot_mac_is_cool_again() {
+    let dir = fs::canonicalize(temp("cooling")).unwrap();
+    let heat = |n: u32| fs::write(dir.join("vitals"), format!("1 80 0 {n} 50 99999 30 0 1")).unwrap();
+    heat(2);
+    let me = std::process::id();
+    let work = |n: u32| format!("yes {me}heat{n} > /dev/null");
+    let _small = agent(&dir, "small", &format!("{} & wait", work(1)));
+    let _greedy = agent(&dir, "greedy", &format!("{} & {} & {} & wait", work(2), work(3), work(4)));
+    let slowed = |n: u32| sh(&format!("pgrep -xf 'yes {me}heat{n}'")).trim().parse::<i32>().is_ok_and(is_slowed);
+    let _guard = guard_of(&dir, &["--agents-only", "--max-agents", "99"]);
+    wait_for("all to be slowed", || (1..=4).all(slowed));
+    // Warm, because they are slowed.
+    heat(1);
+    for _ in 0..30 {
+        sleep(Duration::from_millis(100));
+        let log = fs::read_to_string(dir.join("history.log")).unwrap_or_default();
+        assert!((1..=4).all(slowed), "{log}");
+    }
+    heat(0);
+    wait_for("full speed for the small one", || !slowed(1));
+}
+
+#[test]
 fn the_last_job_steps_aside_only_while_you_are_there() {
     let dir = fs::canonicalize(temp("here")).unwrap();
     let vitals = |away: u32| fs::write(dir.join("vitals"), format!("4 5 0 0 50 99999 20 0 {away}")).unwrap();

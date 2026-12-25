@@ -650,7 +650,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     behind,
                     cool: slowed_for.is_some() && mac::has_cool_cores() && vitals.thermal < 3 && !too_hot,
                     over: fair.over(w.owner) && !w.local,
-                    light: fair.light(w.owner) && !w.local && vitals.thermal < 2,
+                    light: fair.light(w.owner) && !w.local && !cooling,
                     app: w.local && agents::app_name(&mac::path(w.id.pid)).is_some(),
                 });
             }
@@ -841,7 +841,12 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                 }
                 Action::Restore(id) => {
                     let s = t.slowed.remove(&id).expect("came from this list");
-                    let text = format!("full speed again: {}", s.name);
+                    let why = match list.iter().find(|j| j.id == id) {
+                        Some(j) if j.starved => ". It got almost nothing done",
+                        Some(j) if j.light => ". It uses very little",
+                        _ => "",
+                    };
+                    let text = format!("full speed again: {}{why}", s.name);
                     s.report();
                     if s.quiet {
                         println!("{text}")
