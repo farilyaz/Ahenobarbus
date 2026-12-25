@@ -1,0 +1,19 @@
+name: How it went
+description: You tried aheno. Did your Mac get smoother?
+title: "How it went: "
+body:
+  - type: textarea
+    attributes:
+      label: How does your Mac feel now, compared to before?
+      description: Also if it did not help, or got in your way.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Which agents, and how many at once?
+      placeholder: 4 Claude Code, 1 Codex
+  - type: textarea
+    attributes:
+      label: Output of `aheno log --share`
+      description: It has no names of jobs, files or apps in it.
+      render: text

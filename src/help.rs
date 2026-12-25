@@ -19,6 +19,7 @@ pub const ALL: &str = "
     aheno                    how your Mac is doing, live. Arrow keys and p pause a job
     aheno status [--json]    the same, printed once
     aheno log [--today]      what it did and why, or a summary of today
+    aheno log --share        how it went, to send to us. Without any names
     aheno leftovers          forgotten processes, and services your agents installed
     aheno demo               the live view with made-up data
 

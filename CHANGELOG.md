@@ -4,6 +4,7 @@
 
 - A notification when your Mac stays overloaded for about two minutes while you use it, with the apps to close. Before, it only came when a crash was near, so an evening of lag went by in silence. At most every three hours
 - A notification when storage runs low: once below 10 GB, once below 5 and once below 2
+- `aheno log --share` prints how it went on your Mac, without names of jobs, files or apps. Nothing is sent
 - A restart of the guard no longer forgets what it has notified you about
 
 ## 0.4.0

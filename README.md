@@ -85,6 +85,6 @@ One run each. And while memory kept moving to the disk, a pretend app in front w
 
 [Website](https://aheno.xyz) · [How it works](docs/details.md) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/farilyaz/ahenobarbus/issues) · [MIT license](LICENSE)
 
-If your Mac often hangs with agents, [tell me what happens](https://github.com/farilyaz/ahenobarbus/issues/new).
+**Tried it?** `aheno log --share` prints how it went, without any names. [Tell me](https://github.com/farilyaz/ahenobarbus/issues/new?template=how-it-went.yml), also if it did not help.
 
 <sub>Named after the "bronze beards", the family of Nero, who is said to have played music while Rome burned. This one watches the heat.</sub>

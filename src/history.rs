@@ -84,6 +84,37 @@ fn sentences(d: &Day) -> Vec<String> {
     out
 }
 
+/// Only numbers and what kind of Mac it is: no names of jobs, files, apps or people.
+fn report<'a>(mac: &str, lines: impl Iterator<Item = &'a str> + Clone) -> String {
+    let days: std::collections::BTreeSet<&str> =
+        lines.clone().filter_map(|l| l.get(..10)).filter(|d| d.starts_with("20")).collect();
+    let all = sentences(&add_up(lines));
+    let what = if all.is_empty() { "Nothing had to be held back.".into() } else { all.join("\n") };
+    let days = match days.len() {
+        1 => "1 day".into(),
+        n => format!("{n} days"),
+    };
+    format!("{mac}\nIn {days} with something in the log:\n{what}")
+}
+
+/// `aheno log --share`: nothing is sent, it is only printed.
+pub fn share() {
+    let read = |name| fs::read_to_string(crate::home().join(name)).unwrap_or_default();
+    let (old, new) = (read("history.old"), read("history.log"));
+    let mac = format!(
+        "aheno {}, macOS {}, {}, {} GB of memory, protection {}",
+        env!("CARGO_PKG_VERSION"),
+        mac::sysctl_text("kern.osproductversion"),
+        mac::sysctl_text("hw.model"),
+        mac::ram() >> 30,
+        ui::guard_mode()
+    );
+    println!("{}", report(&mac, old.lines().chain(new.lines())));
+    if ui::can_be_live() {
+        println!("\nNothing was sent. If you like, copy this and add how your Mac feels now:\nhttps://github.com/farilyaz/ahenobarbus/issues/new?template=how-it-went.yml");
+    }
+}
+
 pub fn show(today: bool) {
     let text = fs::read_to_string(crate::home().join("history.log")).unwrap_or_default();
     if today {
@@ -111,6 +142,17 @@ pub fn show(today: bool) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_report_has_no_names() {
+        let log = "2026-12-24 01:00:01  paused secret.py (pid 4, 900 MB): memory is running out
+2026-12-25 01:01:00  make secret waited 100 s, other heavy jobs were already running
+2026-12-25 01:02:00  notified you: too much is running. Secret uses 2.0 GB.";
+        let text = report("aheno 1, Mac14,2", log.lines());
+        assert!(text.contains("In 2 days") && text.contains("paused once") && text.contains("1 heavy command waited"), "{text}");
+        assert!(!text.to_lowercase().contains("secret"), "{text}");
+        assert!(mac::sysctl_text("kern.osproductversion").contains('.') && !mac::sysctl_text("hw.model").is_empty());
+        assert_eq!(mac::sysctl_text("no.such.name"), "");
+    }
     #[test]
     fn a_day_adds_up() {
         let log = "2026-12-24 01:00:00  memory is running out (9% of memory free)

@@ -134,6 +134,16 @@ fn sysctl<T: Copy>(name: &str) -> Option<T> {
     (rc == 0 && len == mem::size_of::<T>()).then(|| unsafe { out.assume_init() })
 }
 
+/// Such as `Mac14,2`, or the version of macOS.
+pub fn sysctl_text(name: &str) -> String {
+    let Ok(name) = std::ffi::CString::new(name) else { return String::new() };
+    let mut out = [0u8; 64];
+    let mut len = out.len();
+    let rc = unsafe { libc::sysctlbyname(name.as_ptr(), out.as_mut_ptr().cast(), &mut len, ptr::null_mut(), 0) };
+    let bytes = if rc == 0 { &out[..len.min(out.len())] } else { &[] };
+    bytes.iter().take_while(|b| **b != 0).map(|b| *b as char).collect()
+}
+
 pub fn ram() -> u64 {
     sysctl::<u64>("hw.memsize").unwrap_or(8 << 30)
 }

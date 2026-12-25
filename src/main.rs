@@ -51,7 +51,7 @@ fn fail(msg: &str) -> ! {
 /// Takes `--name <number>` options from the front; returns what is left.
 fn options<'a>(mut a: &'a [String], known: &[&str], set: &mut dyn FnMut(&str, u64)) -> &'a [String] {
     while let Some(flag) = a.first().filter(|f| f.starts_with("--") && *f != "--") {
-        if ["--enforce", "--watch", "--no-notify", "--json", "--agents-only", "--today"].contains(&flag.as_str())
+        if ["--enforce", "--watch", "--no-notify", "--json", "--agents-only", "--today", "--share"].contains(&flag.as_str())
             && known.contains(&flag.as_str())
         {
             set(flag, 1);
@@ -242,10 +242,16 @@ fn main() {
             }
         }
         Some("log") => {
-            let mut today = false;
-            let extra = options(rest, &["--today"], &mut |_, _| today = true);
+            let (mut today, mut share) = (false, false);
+            let extra = options(rest, &["--today", "--share"], &mut |flag, _| match flag {
+                "--share" => share = true,
+                _ => today = true,
+            });
             if let Some(extra) = extra.first() {
                 fail(&format!("unexpected {extra}. Try: aheno log, or aheno log --today"));
+            }
+            if share {
+                return history::share();
             }
             history::show(today);
         }
