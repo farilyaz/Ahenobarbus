@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
+In short: an overloaded Mac now stays usable while you type. All of this comes from one evening on a Mac that was hot, out of memory, and lagging with aheno on. To get it: `aheno update`, or `brew upgrade aheno`.
+
+- While you use the Mac and memory runs out, even the last big job makes room. Before, that one always went on, and could push everything else to the disk. When you have been away for two minutes, it goes on
+- When the Mac stays hot for a minute while you use it, jobs take turns resting, one more every 15 seconds until it gets better. Before, aheno moved them to the slower cores and gave up
+- A slowed job stays slowed while the Mac is hot. Before, its agent looked like a small one then, so it got its full speed back after a few seconds, again and again
+- A job that continues after a pause does so on the slower cores while the Mac is hot, and not at full speed
+- Commands that started less than five seconds ago, such as most `rm` and `ls`, are not held back for heat
+- Recognizes `render.py` and other scripts with `render` in the name
 - When one of the download servers does not answer, the installer tries the next one after two seconds
 - The installer finds the right chip even when an agent runs it with a very short PATH. Before, an Apple Silicon Mac got the Intel version then, which works, but slower
 

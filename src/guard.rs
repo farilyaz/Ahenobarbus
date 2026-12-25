@@ -56,6 +56,8 @@ impl Held {
 }
 
 const GRACE: Duration = Duration::from_secs(30);
+/// Seconds without a key or a mouse move until even the last big job may go on.
+const HERE: f64 = 120.0;
 /// Things must stay calm this many ticks before we undo anything.
 const SETTLE: u32 = 10;
 /// Time between checks when things get tense, as a swarm needs only seconds.
@@ -102,6 +104,11 @@ impl Slowed {
             say(&format!("{name} ran on the slower cores for {seconds} s"));
         }
     }
+}
+
+/// How long ago that was, for the time a program started.
+fn age(start: u64) -> Duration {
+    std::time::UNIX_EPOCH.elapsed().unwrap_or_default().saturating_sub(Duration::from_micros(start))
 }
 
 /// Prints an event and keeps it for `aheno log`.
@@ -328,6 +335,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut needs: HashMap<Id, (Option<(String, std::path::PathBuf)>, u64)> = HashMap::new();
     let mut warm = policy::Warm::default();
     let mut settling: Option<(Id, Instant)> = None;
+    // Since when it is hot while you use the Mac.
+    let mut hot_since: Option<Instant> = None;
     let mut theirs: HashMap<Id, Instant> = HashMap::new();
     let ram = mac::ram();
     let mut said: HashMap<&str, Instant> = HashMap::new();
@@ -515,13 +524,19 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         needs.retain(|id, (what, most)| {
             let runs = table.get(&id.pid).is_some_and(|p| p.id == *id);
             if let (false, Some((name, folder))) = (runs, what) {
-                let since = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_micros() as u64);
-                let _ = crate::sizes::ran(name, folder, *most, since.saturating_sub(id.start) / 1_000_000);
+                let _ = crate::sizes::ran(name, folder, *most, age(id.start).as_secs());
             }
             runs
         });
         // Reasons can change every second. A hot Mac stays hot while memory is the bigger problem.
         let behind = !strict && (share.is_some() || even.is_some() || vitals.thermal >= 2);
+        // Typing that shows up seconds later is what we are here to prevent.
+        let here = now.health == Health::Danger && mac::untouched() < HERE;
+        // The slower cores make little heat, but if a Mac stays hot, less has to run there too.
+        let hot = now.health == Health::Danger && now.cause == Cause::Heat && here;
+        hot_since = if hot { hot_since.or(Some(Instant::now())) } else { None };
+        let too_hot = hot_since.is_some_and(|at| at.elapsed() >= tick * 60);
+        let you_wait = here && (now.health, now.cause) == (Health::Danger, Cause::Memory);
         let mut busiest: Option<(u64, &str)> = None;
         let (mut now_cpu, mut percents) = (HashMap::new(), HashMap::<Id, u64>::new());
         let mut list: Vec<Job> = vec![];
@@ -557,6 +572,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     room: Room::Free,
                     settling: settling.is_some_and(|(id, at)| id == w.id && at.elapsed() < tick * SETTLE),
                     grace,
+                    young: age(w.id.start) < tick * 5,
                     restored: restored.contains_key(&w.id),
                     slowed_for,
                     hungry,
@@ -573,11 +589,12 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     local: w.local,
                     unattended: w.unattended,
                     big: w.mem >> 20 >= o.min_mb,
+                    yields: you_wait && !w.local,
                     huge: o.min_mb == 0 || w.mem >= (o.min_mb << 20).max(ram / 25),
                     behind,
-                    cool: slowed_for.is_some() && mac::has_cool_cores() && vitals.thermal < 3,
+                    cool: slowed_for.is_some() && mac::has_cool_cores() && vitals.thermal < 3 && !too_hot,
                     over: fair.over(w.owner) && !w.local,
-                    light: fair.light(w.owner) && !w.local && vitals.thermal < 3,
+                    light: fair.light(w.owner) && !w.local && vitals.thermal < 2,
                     app: w.local && agents::app_name(&mac::path(w.id.pid)).is_some(),
                 });
             }
@@ -643,6 +660,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             room: Room::of(h.away(&table), ram / 100 * vitals.free_pct.max(0) as u64, ram, o.pause_below),
             settling: false,
             grace: false,
+            young: false,
             restored: false,
             slowed_for: t.slowed.get(id).map(|s| s.since.elapsed()),
             hungry: false,
@@ -651,6 +669,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             unattended: h.unattended,
             big: true,
             huge: true,
+            yields: you_wait && !h.local,
             behind,
             cool: false,
             over: false,
@@ -794,6 +813,11 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                         continue;
                     }
                     say(&format!("paused {name}: {}", state.why));
+                    if too_hot && state.cause == Cause::Heat && mac::has_cool_cores() {
+                        // One at a time, to see whether that is enough.
+                        hot_since = Instant::now().checked_sub(tick * 45);
+                        list.iter_mut().filter(|j| j.slowed_for.is_some()).for_each(|j| j.cool = true);
+                    }
                     t.held.insert(
                         id,
                         Held { name, local: w.local, unattended: w.unattended, members, since: Instant::now(), by_hand: false },

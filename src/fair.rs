@@ -47,6 +47,8 @@ pub struct Use {
 pub struct Fair {
     total: f32,
     used: HashMap<Id, Use>,
+    /// What each one takes at full speed. Holding a job back does not make its agent a small one.
+    wants: HashMap<Id, f32>,
     /// How long there has been room, or only one agent, in checks.
     room: u32,
     /// One core, in percent of the Mac.
@@ -66,11 +68,15 @@ impl Fair {
     pub fn state(&mut self, total: u32, now: &HashMap<Id, Use>, untouched: f64, behind: bool) -> Option<State> {
         self.total += (total as f32 - self.total) * 0.3;
         self.used.retain(|id, _| now.contains_key(id));
+        self.wants.retain(|id, _| now.contains_key(id));
         for (id, use_now) in now {
             let was = self.used.entry(*id).or_insert(*use_now);
             was.all += (use_now.all - was.all) * 0.3;
             was.full_speed += (use_now.full_speed - was.full_speed) * 0.3;
             was.agents = use_now.agents.max(1);
+            let wants = self.wants.entry(*id).or_insert(was.all);
+            let held_back = was.all > was.full_speed + 0.1;
+            *wants = if held_back { wants.max(was.all) } else { was.all.max(*wants + (was.all - *wants) * 0.1) };
         }
         let used: Vec<_> = self.used.values().map(|u| (u.all, u.agents)).collect();
         self.limit = limit((self.total - used.iter().map(|u| u.0).sum::<f32>()).max(0.0), &used);
@@ -101,7 +107,8 @@ impl Fair {
         let working = self.working();
         let all: f32 = self.used.values().map(|u| u.all).sum();
         let even = (100.0 - RESERVE - (self.total - all).max(0.0)).max(0.0) / self.agents().max(1) as f32;
-        working >= 2 && self.used.get(&agent).is_some_and(|u| u.all < even * u.agents as f32 / 2.0)
+        working >= 2
+            && self.used.get(&agent).is_some_and(|u| self.wants.get(&agent).unwrap_or(&u.all) < &(even * u.agents as f32 / 2.0))
     }
     /// One of its jobs just moved to the slower cores. Only as many move as it takes.
     /// True if that is not enough yet.
@@ -193,6 +200,23 @@ mod tests {
         let now = HashMap::from([(id(1), all(62.0)), (id(2), all(37.0))]);
         (0..40).for_each(|_| _ = f.state(100, &now, 1.0, false));
         assert!(f.over(id(1)) && !f.over(id(2)), "and it goes back when they are done");
+    }
+    #[test]
+    fn a_job_that_was_slowed_does_not_look_small() {
+        let mut f = Fair::new(8, 4);
+        let now = HashMap::from([(id(1), all(50.0)), (id(2), all(40.0)), (id(3), all(3.0))]);
+        (0..40).for_each(|_| _ = f.state(98, &now, 1.0, false));
+        assert!(!f.light(id(2)) && f.light(id(3)));
+        // On the slower cores it gets little. That is no reason to bring it back.
+        let now = HashMap::from([(id(1), all(50.0)), (id(2), Use { full_speed: 0.0, ..all(4.0) }), (id(3), all(3.0))]);
+        (0..300).for_each(|_| {
+            f.state(70, &now, 1.0, true);
+            assert!(!f.light(id(2)) && f.light(id(3)));
+        });
+        // At full speed it really uses little now.
+        let now = HashMap::from([(id(1), all(50.0)), (id(2), all(4.0)), (id(3), all(3.0))]);
+        (0..60).for_each(|_| _ = f.state(70, &now, 1.0, true));
+        assert!(f.light(id(2)));
     }
     #[test]
     fn one_agent_alone_may_use_the_mac() {

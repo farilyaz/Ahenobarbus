@@ -70,7 +70,7 @@ const HEAVY: &[(&str, Option<&[&str]>)] = &[
     ("ffmpeg", None),
 ];
 /// Words in script names that mean work: `npm run test:unit`, `python train.py`.
-const HEAVY_SCRIPTS: &[&str] = &["test", "build", "lint", "typecheck", "type-check", "train", "bench"];
+const HEAVY_SCRIPTS: &[&str] = &["test", "build", "lint", "typecheck", "type-check", "train", "bench", "render"];
 /// Commands that only start another one.
 const THROUGH: &[&str] = &[
     "time",
@@ -768,6 +768,7 @@ mod tests {
             ("./build.sh --fast", "build.sh"),
             ("bash -e scripts/run-tests.sh", "run-tests.sh"),
             ("sh -c 'make'", "make"),
+            ("python3 render.py 4", "render.py"),
             ("pnpm -w test", "pnpm test"),
             ("make clean all", "make"),
             ("ffmpeg -i a.mov b.mp4", "ffmpeg"),

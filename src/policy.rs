@@ -311,6 +311,8 @@ pub struct Job {
     pub settling: bool,
     /// Recently resumed, so leave it alone for a while.
     pub grace: bool,
+    /// Started a moment ago. Most commands are done before holding them back helps.
+    pub young: bool,
     /// Recently got its full speed back, so do not slow it again yet. Pausing it is fine.
     pub restored: bool,
     pub slowed_for: Option<Duration>,
@@ -326,6 +328,8 @@ pub struct Job {
     pub big: bool,
     /// Holds so much that holding it back helps before memory really runs out.
     pub huge: bool,
+    /// You are using the Mac, and memory is short. Then even the last one makes room.
+    pub yields: bool,
     /// Belongs on the slower cores for now, whatever else is wrong: you are using the
     /// Mac, or it is hot.
     pub behind: bool,
@@ -377,7 +381,7 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     // Yours come back first.
     // But one that paused a moment ago rests first. Stopping it only to start it frees nothing.
     let rested = |j: &Job| !danger || j.paused_for >= Some(REST);
-    let fits = |j: &&Job| (oldest.is_none() && rested(j)) || (calm && j.room != Room::Short && turn(j));
+    let fits = |j: &&Job| (oldest.is_none() && rested(j) && !j.yields) || (calm && j.room != Room::Short && turn(j));
     if let Some(job) = paused().filter(fits).min_by_key(|j| (!j.local, j.id.start)) {
         return Action::Resume(job.id);
     }
@@ -406,8 +410,9 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     if let Some(job) = jobs.iter().find(|j| j.light && j.slowed_for.is_some() && j.paused_for.is_none()) {
         return Action::Restore(job.id);
     }
-    // Agents give up on a job that looks stuck, also on a hot Mac.
-    if let Some(job) = jobs.iter().find(|j| j.starved && j.slowed_for.is_some() && j.paused_for.is_none()) {
+    // Agents give up on a job that looks stuck, also on a hot Mac. But there only one at a time.
+    let breather = jobs.iter().any(|j| j.restored);
+    if let Some(job) = jobs.iter().find(|j| j.starved && j.slowed_for.is_some() && j.paused_for.is_none() && !(hot && breather)) {
         return Action::Restore(job.id);
     }
     // While memory is only tight, slowing the newest gives older ones time to finish and free some.
@@ -419,7 +424,9 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
             .filter(|j| {
                 j.hungry
                     && !j.local
-                    && !j.grace
+                    && !j.young
+                    // It continued a moment ago. On the slower cores it still goes on.
+                    && (!j.grace || hot || (j.behind && state.cause != Cause::Memory))
                     && !j.restored
                     && j.slowed_for.is_none()
                     && j.paused_for.is_none()
@@ -436,14 +443,14 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     if danger {
         // Pausing something idle would not cool anything.
         let helps = |j: &Job| match state.cause {
-            Cause::Heat => (j.hungry || j.slowed_for.is_some()) && !j.local && !j.cool && !j.light,
+            Cause::Heat => (j.hungry || j.slowed_for.is_some()) && !j.local && !j.cool && !j.light && !j.young,
             Cause::Memory => j.big && (j.huge || !short),
             _ => true,
         };
         let newest = jobs
             .iter()
             .filter(|j| helps(j))
-            .filter(|j| j.paused_for.is_none() && !j.grace && Some(j.id) != keep)
+            .filter(|j| j.paused_for.is_none() && !j.grace && (Some(j.id) != keep || (j.yields && j.huge)))
             // One that an agent waits for goes on for longer than one that nobody waits for.
             .max_by_key(|j| (!j.local, j.unattended, j.id.start));
         if let Some(job) = newest {
@@ -499,6 +506,7 @@ mod tests {
             room: Room::Free,
             settling: false,
             grace: false,
+            young: false,
             restored: false,
             slowed_for: None,
             hungry: true,
@@ -507,6 +515,7 @@ mod tests {
             unattended: false,
             big: true,
             huge: true,
+            yields: false,
             behind: false,
             cool: false,
             over: false,
@@ -539,6 +548,32 @@ mod tests {
         assert_eq!(decide(state(Health::Danger, "swapping"), &jobs, MAX), Action::Pause(id(2)));
         assert_eq!(decide(state(Health::Danger, "swapping"), &[job(1, None), small(3)], MAX), Action::Wait);
         assert_eq!(decide(state(Health::Danger, CRITICAL), &jobs, MAX), Action::Pause(id(3)), "now everything counts");
+    }
+    #[test]
+    fn a_hot_mac_is_not_heated_by_what_comes_back() {
+        let hot = v(1, 80, 2);
+        let back = Job { grace: true, ..job(2, None) };
+        assert_eq!(decide(hot, &[slowed(1), back], MAX), Action::Slow(id(2)), "it continues, but on the slower cores");
+        let quick = Job { young: true, ..job(3, None) };
+        assert_eq!(decide(hot, &[job(2, None), quick], MAX), Action::Slow(id(2)), "`rm` is done in a moment");
+        let quick = Job { young: true, ..job(3, None) };
+        assert_eq!(decide(hot, &[slowed(1), quick], MAX), Action::Wait, "and it is not paused either");
+        let stuck = |n| Job { starved: true, cool: true, ..slowed(n) };
+        assert_eq!(decide(hot, &[stuck(1), stuck(2)], MAX), Action::Restore(id(1)));
+        let first = Job { restored: true, ..job(1, None) };
+        assert_eq!(decide(hot, &[first, stuck(2)], MAX), Action::Wait, "one at a time");
+    }
+    #[test]
+    fn the_last_big_job_makes_room_while_you_use_the_mac() {
+        let you = |j: Job| Job { yields: true, ..j };
+        assert_eq!(decide(full(), &[you(job(1, None))], MAX), Action::Pause(id(1)));
+        assert_eq!(decide(full(), &[you(job(1, None)), you(job(2, None))], MAX), Action::Pause(id(2)), "the last one last");
+        assert_eq!(decide(full(), &[you(job(1, Some(60)))], MAX), Action::Wait, "and it stays away");
+        assert_eq!(decide(full(), &[you(job(1, Some(90)))], MAX), Action::Resume(id(1)), "but not for good");
+        assert_eq!(decide(full(), &[job(1, Some(60))], MAX), Action::Resume(id(1)), "you left");
+        assert_eq!(decide(calm(), &[you(job(1, Some(60)))], MAX), Action::Resume(id(1)));
+        let small = you(Job { huge: false, ..job(1, None) });
+        assert_eq!(decide(full(), &[small], MAX), Action::Wait, "a small one frees nothing");
     }
     #[test]
     fn a_pause_lasts_long_enough_to_help() {

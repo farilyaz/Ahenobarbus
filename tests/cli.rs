@@ -272,7 +272,7 @@ fn jobs_make_room_while_you_use_the_mac() {
     // Low memory still pauses the newest.
     lab.set("4 5 0 0 60 99999 100 0 1");
     wait_for("the newest to pause too", || lab.paused(2));
-    assert!(!lab.paused(1));
+    wait_for("the last one too, as you are there", || lab.paused(1));
     lab.set("1 80 0 0 60 99999 10 0 400");
     wait_for("full speed once you left", || !lab.slowed(1) && !lab.slowed(2));
 }
@@ -818,6 +818,49 @@ fn a_greedy_agent_gives_way_and_a_small_one_keeps_its_speed() {
     }
     assert!(!log().contains(&format!("pid {small},")), "{}", log());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_last_job_steps_aside_only_while_you_are_there() {
+    let dir = fs::canonicalize(temp("here")).unwrap();
+    let vitals = |away: u32| fs::write(dir.join("vitals"), format!("4 5 0 0 50 99999 20 0 {away}")).unwrap();
+    vitals(600);
+    let _agent = agent(&dir, "one", &format!("sleep 313.{} & echo $! > '{}/pid'; wait", std::process::id(), dir.display()));
+    let pid = || fs::read_to_string(dir.join("pid")).ok().and_then(|t| t.trim().parse::<i32>().ok());
+    wait_for("the job", || pid().is_some());
+    let job = pid().unwrap();
+    let paused = || sh(&format!("ps -o state= -p {job}")).starts_with('T');
+    let mut c = Command::new(BIN);
+    c.args(["guard", "--enforce", "--min-mb", "0", "--min-cpu", "0", "--agents-only"]);
+    c.env("AHENO_HOME", &dir).env("AHENO_TEST_AGENTS", &dir).env("AHENO_TEST_VITALS", dir.join("vitals"));
+    c.env("AHENO_TICK_MS", "100").env("AHENO_TEST_NOTIFY", dir.join("notes")).env("AHENO_TEST_CPU", "50");
+    let _guard = Kid(c.stdout(Stdio::null()).spawn().unwrap());
+    sleep(Duration::from_secs(3));
+    assert!(!paused(), "nobody waits, so the last one may finish");
+    vitals(2);
+    wait_for("it to step aside", paused);
+    sleep(Duration::from_secs(3));
+    assert!(paused());
+    vitals(600);
+    wait_for("it to go on", || !paused());
+}
+
+#[test]
+fn jobs_take_turns_when_the_mac_stays_hot_while_you_use_it() {
+    let dir = fs::canonicalize(temp("hot-here")).unwrap();
+    fs::write(dir.join("vitals"), "1 80 0 2 50 99999 20 0 2").unwrap();
+    let me = std::process::id();
+    let _agent = agent(&dir, "one", &format!("sleep 314.{me} & sleep 1; sleep 315.{me} & wait"));
+    let state = |n: u32| sh(&format!("ps -o state= -p $(pgrep -xf 'sleep {n}.{me}' || echo 0)"));
+    wait_for("both jobs", || !state(315).is_empty());
+    let mut c = Command::new(BIN);
+    c.args(["guard", "--enforce", "--min-mb", "0", "--min-cpu", "0", "--agents-only"]);
+    c.env("AHENO_HOME", &dir).env("AHENO_TEST_AGENTS", &dir).env("AHENO_TEST_VITALS", dir.join("vitals"));
+    c.env("AHENO_TICK_MS", "100").env("AHENO_TEST_NOTIFY", dir.join("notes")).env("AHENO_TEST_CPU", "50");
+    let _guard = Kid(c.stdout(Stdio::null()).spawn().unwrap());
+    wait_for("the newer one to rest", || state(315).starts_with('T'));
+    sleep(Duration::from_secs(2));
+    assert!(!state(314).starts_with('T'), "one always goes on");
 }
 
 #[test]
