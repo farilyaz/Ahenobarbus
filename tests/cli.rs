@@ -917,18 +917,18 @@ fn nothing_speeds_up_until_a_hot_mac_is_cool_again() {
     let work = |n: u32| format!("yes {me}heat{n} > /dev/null");
     let _small = agent(&dir, "small", &format!("{} & wait", work(1)));
     let _greedy = agent(&dir, "greedy", &format!("{} & {} & {} & wait", work(2), work(3), work(4)));
-    let slowed = |n: u32| sh(&format!("pgrep -xf 'yes {me}heat{n}'")).trim().parse::<i32>().is_ok_and(is_slowed);
     let _guard = guard_of(&dir, &["--agents-only", "--max-agents", "99"]);
-    wait_for("all to be slowed", || (1..=4).all(slowed));
+    let log = || fs::read_to_string(dir.join("history.log")).unwrap_or_default();
+    // Not all four at once: without slower cores, some are paused instead.
+    wait_for("jobs to be slowed", || log().matches("slowed yes").count() >= 2);
+    sleep(Duration::from_millis(500));
     // Warm, because they are slowed.
     heat(1);
-    for _ in 0..30 {
-        sleep(Duration::from_millis(100));
-        let log = fs::read_to_string(dir.join("history.log")).unwrap_or_default();
-        assert!((1..=4).all(slowed), "{log}");
-    }
+    let before = log().len();
+    sleep(Duration::from_secs(3));
+    assert!(!log()[before..].contains("full speed again"), "{}", log());
     heat(0);
-    wait_for("full speed for the small one", || !slowed(1));
+    wait_for("full speed", || log()[before..].contains("full speed again"));
 }
 
 #[test]
