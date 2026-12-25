@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When one of the download servers does not answer, the installer tries the next one after two seconds
 - The installer finds the right chip even when an agent runs it with a very short PATH. Before, an Apple Silicon Mac got the Intel version then, which works, but slower
 
 ## 0.3.1

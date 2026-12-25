@@ -56,8 +56,9 @@ main() {
 }
 
 # Both files over one connection, and again if the network drops for a moment.
+# A server that does not answer costs two seconds, and then curl tries the next one.
 get() {
-    curl -fsSL --fail-early --retry 2 --connect-timeout 15 \
+    curl -fsSL --fail-early --retry 3 --connect-timeout 4 \
         "$from/$1" -o "$temp/$1" "$from/$1.sha256" -o "$temp/$1.sha256"
 }
 
