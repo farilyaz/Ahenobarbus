@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.2
+
+In short: aheno slows jobs down first, pauses them only when it is urgent, and gives full speed back sooner. To get it: `aheno update`, or `brew upgrade aheno`.
 
 - Slowing down comes first, and pausing is the last resort. A busy disk no longer pauses jobs while there is memory left and nothing lags, and a hot Mac with slower cores pauses them only when macOS calls the heat critical. In two days on one Mac, that was the reason for up to 124 of 136 pauses
 - Slowed jobs get full speed back after a minute without trouble. Before, all of the CPU had to be less than half busy, but slowed jobs can fill the slower cores alone, so they could stay slowed for many minutes on a Mac that was fine
