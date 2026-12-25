@@ -105,22 +105,25 @@ pub fn crisis(v: Vitals, swap_growth: u64, stalls: usize) -> Option<(Cause, &'st
 /// Notices when a Mac stays overloaded although jobs are held back already. Bad moments add
 /// up and good ones take away, as an overloaded Mac is not bad in every single second.
 pub struct Overload {
-    bad: u32,
+    /// Seconds.
+    bad: f32,
     told: bool,
 }
 
 impl Overload {
     /// Two minutes more bad than good.
-    const LONG: u32 = 120;
+    const LONG: f32 = 120.0;
 
     pub fn new() -> Self {
-        Self { bad: 0, told: false }
+        Self { bad: 0.0, told: false }
     }
-    /// Once per check. True once, when it is time to say something.
-    pub fn see(&mut self, now: State, free_pct: i32, there: bool) -> bool {
+    /// `seconds` since the last look. True once, when it is time to say something.
+    pub fn see(&mut self, now: State, free_pct: i32, there: bool, seconds: f32) -> bool {
         let bad = there && now.health == Health::Danger && (now.cause == Cause::Memory || free_pct <= 20);
-        self.bad = if bad { (self.bad + 1).min(Self::LONG * 2) } else { self.bad.saturating_sub(1) };
-        self.told &= self.bad > 0;
+        // The Mac may have slept in between.
+        let seconds = seconds.min(5.0);
+        self.bad = (self.bad + if bad { seconds } else { -seconds }).clamp(0.0, Self::LONG * 2.0);
+        self.told &= self.bad > 0.0;
         let tell = self.bad >= Self::LONG && !self.told;
         self.told |= tell;
         tell
@@ -591,15 +594,18 @@ mod tests {
     fn an_overload_is_mentioned_once_and_only_when_it_lasts() {
         let (bad, hot) = (full(), v(1, 40, 2));
         let mut o = Overload::new();
-        assert!((0..119).all(|_| !o.see(bad, 12, true)) && o.see(bad, 12, true));
-        assert!((0..5000).all(|_| !o.see(bad, 12, true)), "once is enough");
-        assert!((0..240).all(|_| !o.see(calm(), 60, true)));
-        assert_eq!((0..500).filter(|_| o.see(bad, 12, true)).count(), 1, "a new one");
+        assert!((0..119).all(|_| !o.see(bad, 12, true, 1.0)) && o.see(bad, 12, true, 1.0));
+        assert!((0..5000).all(|_| !o.see(bad, 12, true, 1.0)), "once is enough");
+        assert!((0..240).all(|_| !o.see(calm(), 60, true, 1.0)));
+        assert_eq!((0..500).filter(|_| o.see(bad, 12, true, 1.0)).count(), 1, "a new one");
         let mut o = Overload::new();
-        assert!((0..5000).all(|i| !o.see(if i % 2 == 0 { bad } else { calm() }, 12, true)), "it comes and goes");
-        assert!((0..5000).all(|_| !o.see(bad, 12, false)), "nobody is there");
-        assert!((0..5000).all(|_| !o.see(hot, 40, true)), "only hot, with enough memory");
-        assert_eq!((0..5000).filter(|i| o.see(if i % 3 == 0 { calm() } else { hot }, 15, true)).count(), 1);
+        assert!((0..5000).all(|i| !o.see(if i % 2 == 0 { bad } else { calm() }, 12, true, 1.0)), "it comes and goes");
+        assert!((0..5000).all(|_| !o.see(bad, 12, false, 1.0)), "nobody is there");
+        assert!((0..5000).all(|_| !o.see(hot, 40, true, 1.0)), "only hot, with enough memory");
+        assert_eq!((0..5000).filter(|i| o.see(if i % 3 == 0 { calm() } else { hot }, 15, true, 1.0)).count(), 1);
+        let mut o = Overload::new();
+        assert!((0..479).all(|_| !o.see(bad, 12, true, 0.25)) && o.see(bad, 12, true, 0.25), "looking more often is no reason");
+        assert!(!Overload::new().see(bad, 12, true, 9999.0), "it slept");
     }
     #[test]
     fn low_storage_is_mentioned_once_per_step() {

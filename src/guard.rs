@@ -340,7 +340,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     // Since when it is hot while you use the Mac.
     let mut hot_since: Option<Instant> = None;
     let mut overload = policy::Overload::new();
-    let mut storage_low = 0u32;
+    let mut storage_low = 0f32;
+    let mut looked_at = Instant::now();
+    let mut biggest_job: Option<(String, u64)> = None;
     let mut theirs: HashMap<Id, Instant> = HashMap::new();
     let ram = mac::ram();
     let mut said: HashMap<&str, Instant> = HashMap::new();
@@ -428,6 +430,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         };
 
         let table = agents::processes();
+        // In checks of a second, however often we look. Tests have shorter ones.
+        let since_look = looked_at.elapsed().as_secs_f32() / tick.as_secs_f32();
+        looked_at = Instant::now();
         freezes.retain(|at| at.elapsed() < Duration::from_secs(30));
         if late >= FREEZE && !testing {
             freezes.push(Instant::now());
@@ -455,11 +460,14 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         } else {
             crisis = None;
             let there = now.health == Health::Danger && mac::untouched() < HERE;
-            if overload.see(now, vitals.free_pct, there) {
+            if overload.see(now, vitals.free_pct, there, since_look) {
                 let busy = apps.iter().map(|a| a.busy).sum::<usize>();
                 let who = if busy > 1 { format!("{busy} agents are working at once. ") } else { String::new() };
                 let gb = |mem: u64| mem as f64 / (1u64 << 30) as f64;
-                let most: Vec<_> = app_sizes(&table).into_iter().filter(|(_, mem)| *mem > 512 << 20).take(2).collect();
+                let mut most = app_sizes(&table);
+                most.extend(biggest_job.clone());
+                most.sort_by_key(|(_, mem)| std::cmp::Reverse(*mem));
+                let most: Vec<_> = most.into_iter().filter(|(_, mem)| *mem > 512 << 20).take(2).collect();
                 let most: Vec<_> = most.iter().map(|(app, mem)| format!("{app} uses {:.1} GB", gb(*mem))).collect();
                 let most = if most.is_empty() { String::new() } else { format!("{}. ", most.join(", ")) };
                 let text = format!("{who}{most}Close what you do not need, or your Mac will keep lagging.");
@@ -469,8 +477,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             }
         }
         // Builds use a lot for a moment, so it has to stay low.
-        storage_low = if policy::storage(vitals.disk_mb, None).is_some() { storage_low + 1 } else { 0 };
-        if storage_low >= 60 || vitals.disk_mb >= policy::STORAGE_FINE {
+        storage_low = if policy::storage(vitals.disk_mb, None).is_some() { storage_low + since_look } else { 0.0 };
+        if storage_low >= 60.0 || vitals.disk_mb >= policy::STORAGE_FINE {
             if let Some(text) = alerts.storage(vitals.disk_mb) {
                 say(&format!("notified you: {text}"));
             }
@@ -562,6 +570,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         hot_since = if hot { hot_since.or(Some(Instant::now())) } else { None };
         let too_hot = hot_since.is_some_and(|at| at.elapsed() >= tick * 60);
         let you_wait = here && (now.health, now.cause) == (Health::Danger, Cause::Memory);
+        biggest_job = work.iter().max_by_key(|w| w.mem).map(|w| (w.name.clone(), w.mem));
         let mut busiest: Option<(u64, &str)> = None;
         let (mut now_cpu, mut percents) = (HashMap::new(), HashMap::<Id, u64>::new());
         let mut list: Vec<Job> = vec![];
