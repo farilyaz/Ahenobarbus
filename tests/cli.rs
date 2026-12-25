@@ -376,13 +376,9 @@ fn a_command_runs_even_if_we_cannot_write() {
 #[test]
 fn a_job_that_runs_for_hours_gives_up_its_turn() {
     let dir = temp("hours");
-    let long = |seconds: &str| {
-        let mut c = run_in(&dir, CALM);
-        c.env("AHENO_TEST_LONG", "1").args(["sleep", seconds]);
-        Kid(c.spawn().unwrap())
-    };
-    let _first = long("60");
-    sleep(Duration::from_millis(400));
+    let seconds = format!("60.{}", std::process::id());
+    let _first = Kid(run_in(&dir, CALM).env("AHENO_TEST_LONG", "3").args(["sleep", &seconds]).spawn().unwrap());
+    wait_for("the first to run", || !sh(&format!("pgrep -xf 'sleep {seconds}'")).is_empty());
     let t = Instant::now();
     assert!(run_in(&dir, CALM).arg("true").status().unwrap().success());
     let waited = t.elapsed();

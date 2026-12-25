@@ -28,11 +28,7 @@ mod sizes;
 mod ui;
 mod update;
 
-use std::{
-    env,
-    path::PathBuf,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{env, path::PathBuf, time::Duration};
 
 pub fn home() -> PathBuf {
     env::var_os("AHENO_HOME")
@@ -47,6 +43,30 @@ pub fn is_queued(p: &mac::Proc) -> bool {
 fn fail(msg: &str) -> ! {
     eprintln!("aheno: {msg}");
     std::process::exit(2)
+}
+
+/// The result, or the end with the reason.
+fn or_fail<T>(result: std::io::Result<T>) -> T {
+    result.unwrap_or_else(|e| fail(&e.to_string()))
+}
+
+/// For commands whose only option is `--json`.
+fn json(command: &str, rest: &[String]) -> bool {
+    let mut json = false;
+    if let Some(extra) = options(rest, &["--json"], &mut |_, _| json = true).first() {
+        fail(&format!("unexpected {extra}. Try: aheno {command}, or aheno {command} --json"));
+    }
+    json
+}
+
+/// `--slots` and `--max-wait`, and what comes after them.
+fn turns(rest: &[String], wait: u64) -> (usize, Duration, &[String]) {
+    let (mut slots, mut wait) = (queue::default_slots(), wait);
+    let left = options(rest, &["--slots", "--max-wait"], &mut |k, n| match k {
+        "--slots" => slots = n.max(1) as usize,
+        _ => wait = n,
+    });
+    (slots, Duration::from_secs(wait), left)
 }
 
 /// Takes `--name <number>` options from the front; returns what is left.
@@ -99,15 +119,15 @@ fn apps(rest: &[String]) {
             ];
             if verb == "forbid" {
                 allowed.retain(|a| !a.eq_ignore_ascii_case(&name));
-            } else if let Err(e) = consent::need(
-                &format!("apps allow {name}"),
-                &format!("may {name} be paused when this Mac runs out of memory? It goes on by itself afterwards."),
-                "Allow",
-            ) {
-                fail(&e.to_string());
-            } else if NEVER.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
-                fail(&format!("{name} is never paused, because you need it to fix things"));
             } else {
+                or_fail(consent::need(
+                    &format!("apps allow {name}"),
+                    &format!("may {name} be paused when this Mac runs out of memory? It goes on by itself afterwards."),
+                    "Allow",
+                ));
+                if NEVER.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                    fail(&format!("{name} is never paused, because you need it to fix things"));
+                }
                 let Some((app, _)) = sizes.iter().find(|(a, _)| a.eq_ignore_ascii_case(&name)) else {
                     fail(&format!("{name} is not running. Open it first, then try again"))
                 };
@@ -116,9 +136,7 @@ fn apps(rest: &[String]) {
                 }
             }
             let text: String = allowed.iter().map(|a| format!("{a}\n")).collect();
-            if let Err(e) = std::fs::create_dir_all(home()).and_then(|_| std::fs::write(home().join("apps"), text)) {
-                fail(&e.to_string());
-            }
+            or_fail(std::fs::create_dir_all(home()).and_then(|_| std::fs::write(home().join("apps"), text)));
         }
         _ => fail("try: aheno apps, aheno apps allow <name>, or aheno apps forbid <name>"),
     }
@@ -145,7 +163,7 @@ fn leftovers() {
         }
         path.starts_with(&user_home) && !path.starts_with(&format!("{user_home}/Library/")) && !path.contains(".app/")
     };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64;
+    let now = mac::now();
     let kids = jobs::children(&table);
     let row = |p: &mac::Proc, name: &str| {
         let mem: u64 = jobs::tree(p.id.pid, &kids).iter().filter_map(|k| table.get(k)).map(|k| k.mem).sum();
@@ -194,44 +212,19 @@ fn main() {
     match a.first().map(String::as_str) {
         // Scripts and agents get one answer, not a screen that never ends.
         None if !ui::can_be_live() => ui::status(),
-        Some("status") => {
-            let mut json = false;
-            let extra = options(rest, &["--json"], &mut |_, _| json = true);
-            if let Some(extra) = extra.first() {
-                fail(&format!("unexpected {extra}. Try: aheno status, or aheno status --json"));
-            }
-            if json {
-                ui::status_json()
-            } else {
-                ui::status()
-            }
-        }
-        view @ (None | Some("top" | "demo")) => {
-            if let Err(e) = ui::top(view == Some("demo")) {
-                fail(&e.to_string());
-            }
-        }
+        Some("status") if json("status", rest) => ui::status_json(),
+        Some("status") => ui::status(),
+        view @ (None | Some("top" | "demo")) => or_fail(ui::top(view == Some("demo"))),
         Some("notify") => alert::test(),
-        Some("update") => {
-            if let Err(e) = update::run() {
-                fail(&e.to_string());
-            }
-        }
+        Some("update") => or_fail(update::run()),
         Some("leftovers") => leftovers(),
         Some("apps") => apps(rest),
         Some("mode") => {
             let strict = match rest {
                 [] => mode::strict(),
                 [m] if m == "safe" || m == "strict" => {
-                    if let Err(e) = consent::need(
-                        &format!("mode {m}"),
-                        &format!("switch to {m} mode?\n\n{}", setup::explain(m == "strict").replace('\n', " ")),
-                        "Switch",
-                    )
-                    .and_then(|_| mode::set(m == "strict"))
-                    {
-                        fail(&e.to_string());
-                    }
+                    let what = format!("switch to {m} mode?\n\n{}", setup::explain(m == "strict").replace('\n', " "));
+                    or_fail(consent::need(&format!("mode {m}"), &what, "Switch").and_then(|_| mode::set(m == "strict")));
                     m == "strict"
                 }
                 _ => fail("try: aheno mode safe, or aheno mode strict"),
@@ -256,18 +249,8 @@ fn main() {
             }
             history::show(today);
         }
-        Some("check") => {
-            let mut json = false;
-            if let Some(extra) = options(rest, &["--json"], &mut |_, _| json = true).first() {
-                fail(&format!("unexpected {extra}. Try: aheno check, or aheno check --json"));
-            }
-            std::process::exit(check::run(json));
-        }
-        Some("setup") => {
-            if let Err(e) = setup::run() {
-                fail(&e.to_string());
-            }
-        }
+        Some("check") => std::process::exit(check::run(json("check", rest))),
+        Some("setup") => or_fail(setup::run()),
         Some("install") => {
             let (mut enforce, mut flags) = (true, vec![]);
             options(rest, &["--watch", "--no-notify", "--cpu-cap", "--max-agents", "--agents-only"], &mut |k, n| match k {
@@ -281,23 +264,22 @@ fn main() {
             }
             let command = [&["install".to_string()], rest].concat().join(" ");
             let what = format!("turn on protection for this Mac?\n\n{}\n\nUndo it with: aheno uninstall", setup::ABOUT_GUARD);
-            if let Err(e) = login::program().and_then(|_| consent::need(&command, &what, "Turn on")) {
-                fail(&e.to_string());
-            }
-            match login::install(&flags) {
-                Ok(()) if enforce => {
-                    println!("ahenobarbus is on, and starts at login. You can close this window: it works in the background.")
+            or_fail(login::program().and_then(|_| consent::need(&command, &what, "Turn on")));
+            or_fail(login::install(&flags));
+            println!(
+                "{}",
+                match enforce {
+                    true => "ahenobarbus is on, and starts at login. You can close this window: it works in the background.",
+                    false => "ahenobarbus is watching, and will start at login. It writes a log, but does not act.",
                 }
-                Ok(()) => println!("ahenobarbus is watching, and will start at login. It writes a log, but does not act."),
-                Err(e) => fail(&e.to_string()),
-            }
+            );
         }
         Some("uninstall") => {
             byhand::clear();
-            match setup::forget().and_then(|notes| login::uninstall().map(|on| on || notes > 0)) {
-                Ok(true) => println!("ahenobarbus is off, and will no longer start at login."),
-                Ok(false) => println!("It was not installed."),
-                Err(e) => fail(&e.to_string()),
+            let notes = or_fail(setup::forget());
+            match or_fail(login::uninstall()) || notes > 0 {
+                true => println!("ahenobarbus is off, and will no longer start at login."),
+                false => println!("It was not installed."),
             }
         }
         Some("completions") => match rest {
@@ -306,26 +288,15 @@ fn main() {
         },
         Some("resume") => println!("resumed {} process(es)", keeper::resume_all()),
         Some("run") => {
-            let (mut slots, mut wait) = (queue::default_slots(), 60);
-            let cmd = options(rest, &["--slots", "--max-wait"], &mut |k, n| match k {
-                "--slots" => slots = n.max(1) as usize,
-                _ => wait = n,
-            });
+            let (slots, wait, cmd) = turns(rest, 60);
             if cmd.is_empty() {
                 fail("run needs a command, for example: aheno run cargo test");
             }
-            match queue::run(slots, Duration::from_secs(wait), cmd) {
-                Ok(code) => std::process::exit(code),
-                Err(e) => fail(&e.to_string()),
-            }
+            std::process::exit(or_fail(queue::run(slots, wait, cmd)))
         }
         Some("hook") => {
-            let (mut slots, mut wait) = (queue::default_slots(), 240);
-            options(rest, &["--slots", "--max-wait"], &mut |k, n| match k {
-                "--slots" => slots = n.max(1) as usize,
-                _ => wait = n,
-            });
-            balance::hook(slots, Duration::from_secs(wait));
+            let (slots, wait, _) = turns(rest, 240);
+            balance::hook(slots, wait);
         }
         Some("guard") => {
             let mut o = guard::Options {
@@ -367,9 +338,7 @@ fn main() {
             if !extra.is_empty() {
                 fail(&format!("unexpected {}", extra[0]));
             }
-            if let Err(e) = guard::run(o) {
-                fail(&e.to_string());
-            }
+            or_fail(guard::run(o));
         }
         Some("__keeper") => keeper::main(),
         Some("version" | "--version" | "-V") => println!("aheno {}", env!("CARGO_PKG_VERSION")),

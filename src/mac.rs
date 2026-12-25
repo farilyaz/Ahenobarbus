@@ -87,7 +87,7 @@ fn refresh(all: &HashMap<i32, Proc>) {
         let Some(k) = k.as_mut() else { return };
         let same = |pid: &i32, was: &Known| all.get(pid).is_some_and(|p| p.id.start == was.start && p.name == was.name);
         k.retain(|pid, was| was.since.elapsed() < Duration::from_secs(30) && same(pid, was));
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_micros() as u64;
+        let now = now();
         for p in all.values().filter(|p| now.saturating_sub(p.id.start) > 5_000_000) {
             k.entry(p.id.pid).or_insert_with(|| Known {
                 start: p.id.start,
@@ -357,6 +357,11 @@ fn usage(pid: i32) -> (u64, u64, u64) {
     // Finished children count too, or a job made of many short commands looks idle.
     let time = r.ri_user_time + r.ri_system_time + r.ri_child_user_time + r.ri_child_system_time;
     (r.ri_phys_footprint, r.ri_phys_footprint.saturating_sub(r.ri_resident_size), time * numer / denom)
+}
+
+/// Microseconds, on the same clock as the start of a process.
+pub fn now() -> u64 {
+    SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_micros() as u64
 }
 
 /// Local time, for the history file.

@@ -96,7 +96,7 @@ impl Every {
 
 /// How long ago that was, for the time a program started.
 fn age(start: u64) -> Duration {
-    std::time::UNIX_EPOCH.elapsed().unwrap_or_default().saturating_sub(Duration::from_micros(start))
+    Duration::from_micros(mac::now().saturating_sub(start))
 }
 
 /// Prints an event and keeps it for `aheno log`.

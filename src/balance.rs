@@ -3,7 +3,8 @@
 use crate::{
     agents, guard, jobs,
     lists::{self, List},
-    mac, mode,
+    mac::{self, now},
+    mode,
     policy::{self, Cause, Health, Room},
     queue, sizes,
 };
@@ -12,7 +13,7 @@ use std::{
     env, fs, io,
     path::PathBuf,
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 /// Commands that keep a Mac busy, with the subcommands that do so. None: all of them.
@@ -451,10 +452,6 @@ fn limit(health: Health, slots: usize, cores: usize) -> usize {
     }
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64
-}
-
 /// Seconds a command counts with when we do not know it yet, and the most that count.
 const USUAL: u64 = 30;
 const LONG: u64 = 600;
@@ -465,16 +462,11 @@ const APART: Duration = Duration::from_secs(10);
 /// After this much longer, a command starts no matter what.
 const GIVE_UP: Duration = Duration::from_secs(60);
 
-/// Commands we let through a moment ago, that may not be running yet.
-fn granted() -> Vec<(u64, i32)> {
-    granted_within(Duration::from_secs(3)).collect()
-}
-
-fn granted_within(age: Duration) -> impl Iterator<Item = (u64, i32)> {
+/// Commands we let through within `age`.
+fn granted(age: Duration) -> Vec<(u64, i32)> {
     let text = fs::read_to_string(crate::home().join("granted")).unwrap_or_default();
     let parse = |l: &str| l.split_once(' ').and_then(|(t, a)| Some((t.parse().ok()?, a.parse().ok()?)));
-    let recent: Vec<_> = text.lines().filter_map(parse).collect();
-    recent.into_iter().filter(move |(t, _): &(u64, i32)| now().saturating_sub(*t) < age.as_micros() as u64)
+    text.lines().filter_map(parse).filter(|(t, _): &(u64, i32)| now().saturating_sub(*t) < age.as_micros() as u64).collect()
 }
 
 /// Of those, how many have not shown up yet.
@@ -543,7 +535,6 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
     let since = Instant::now();
     let first = scene();
     let mine = mac::id_of(std::process::id() as i32);
-    // First come, first served. Whoever waits longer goes first.
     // First come, first served, but short ones may overtake: it counts when a command came
     // plus how long it takes. A long one still gets its turn, however many short ones come.
     let place = |id: mac::Id, takes: u64| (id.start + takes.min(LONG + 1) * 1_000_000, id.pid);
@@ -564,8 +555,10 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
             why = Some(reason);
             fs::create_dir_all(crate::home().join("waiting"))?;
             tell(takes_now.get())?;
+            mac::remember();
         }
-        thread::sleep(Duration::from_millis(400));
+        // Every look goes through all processes, so look less often once it takes longer.
+        thread::sleep(Duration::from_millis(if since.elapsed() < Duration::from_secs(5) { 400 } else { 1000 }));
         Ok(())
     };
     let ram = mac::ram();
@@ -603,7 +596,9 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
         let roomy = spare && !strict && state.health == Health::Calm;
         let queued: Vec<&str> =
             s.queued.iter().filter(|(_, start)| strict || !endless(*start, now())).map(|(name, _)| name.as_str()).collect();
-        let mut busy = (queued.len() + starting(&granted(), &s.running)) as f32;
+        // These may not be running yet.
+        let fresh = granted(Duration::from_secs(3));
+        let mut busy = (queued.len() + starting(&fresh, &s.running)) as f32;
         let ahead = |r: &&Running| !r.stopped && (strict || !endless(r.shell.start, now()));
         for r in s.running.iter().filter(ahead) {
             let m = meters.entry(r.shell).or_insert_with(|| Meter::new(r.cpu_ns));
@@ -621,7 +616,7 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
             continue;
         }
         let full = state.health == Health::Danger && state.cause == Cause::Memory;
-        let coming = s.running.iter().map(|r| r.coming).sum::<u64>() + reserved(&granted(), &s.running);
+        let coming = s.running.iter().map(|r| r.coming).sum::<u64>() + reserved(&fresh, &s.running);
         // Known from earlier runs. Only worth waiting for if another job may free some.
         let free = ram / 100 * vitals.free_pct.max(0) as u64;
         let short = busy > 0.0
@@ -631,7 +626,7 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
             // On a full CPU another job adds heat, but no speed.
             busy >= limit(if spare { state.health } else { Health::Strained }, slots, cores) as f32 || (full && (busy > 0.0 || since.elapsed().as_secs() < 60));
         // Commands that waited too long still start one after another.
-        let just_now = granted_within(APART).next().is_some();
+        let just_now = !granted(APART).is_empty();
         if blocked && !full && !measured {
             thread::sleep(Duration::from_millis(FIRST));
             continue;
@@ -656,7 +651,7 @@ fn wait_in_line(name: &str, needs: Option<u64>, takes: u64, slots: usize, max: D
         }
     }
     if let Some(agent) = first.agent {
-        let mut recent: Vec<_> = granted_within(APART).collect();
+        let mut recent = granted(APART);
         recent.push((now(), agent));
         let text: String = recent.iter().map(|(t, a)| format!("{t} {a}\n")).collect();
         fs::write(crate::home().join("reserved"), needs.unwrap_or(0).to_string())?;

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A command that waits for its turn uses about a third of the CPU time it did before. After five seconds it looks once a second instead of every 0.4 seconds, so it may start up to a second later
+- Less code, with the same functions: one record for jobs that are held back, one place for notifications, and the process tree is read once per look
+
 ## 0.4.2
 
 In short: aheno slows jobs down first, pauses them only when it is urgent, and gives full speed back sooner. To get it: `aheno update`, or `brew upgrade aheno`.
