@@ -107,7 +107,7 @@ Every line is a name, a graph and a value.
 
 ## Agents
 
-`aheno check` answers `go`, `careful` (it is hot, or memory is getting low) or `wait` (memory is almost out). The exit code is 0 for the first two and 75 for `wait`. With `--json` it also gives the reason, free memory, heat, and every process being held back.
+`aheno check` answers `go`, `careful` (it is hot, or memory is getting low) or `wait` (memory is almost out). The exit code is 0 for the first two and 75 for `wait`. It also says what is wrong and what aheno does about it: every job that is slowed or paused, for how long, why, and whether the agent that asks has started it. When memory is short it names the biggest apps. `--json` gives the same for programs, with free memory and heat.
 
 If a job started with `aheno run` is paused, the agent sees `aheno: paused to protect this Mac` and is told not to kill or restart it. A paused job that was started any other way gets no message.
 

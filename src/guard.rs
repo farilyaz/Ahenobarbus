@@ -46,6 +46,7 @@ impl Held {
     }
 }
 
+const BY_HAND: &str = "a person paused it in the dashboard";
 const GRACE: Duration = Duration::from_secs(30);
 /// Seconds without a key or a mouse move until even the last big job may go on.
 const HERE: f64 = 120.0;
@@ -123,6 +124,7 @@ fn slow(root: Id, name: &str, quiet: bool, table: &Table, kids: &Kids, t: &mut T
         members: HashSet::new(),
         quiet,
         mark: (Instant::now(), 0),
+        why: String::new(),
     });
     for p in jobs::tree(root.pid, kids).iter().filter_map(|p| table.get(p)) {
         if !s.members.contains(&p.id) {
@@ -237,7 +239,7 @@ fn cpu_times(table: &Table) -> HashMap<Id, u64> {
     table.values().map(|p| (p.id, p.cpu_ns)).collect()
 }
 
-fn gb(mem: u64) -> String {
+pub fn gb(mem: u64) -> String {
     format!("{:.1} GB", mem as f64 / (1u64 << 30) as f64)
 }
 
@@ -395,6 +397,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
     let mut needs: HashMap<Id, (Option<(String, std::path::PathBuf)>, u64)> = HashMap::new();
     let mut warm = policy::Warm::default();
     let mut settling: Option<(Id, Instant)> = None;
+    let mut published = vec![];
     let mut warnings = Warnings::new(o.notify, tick);
     let mut lagged: Vec<Instant> = vec![];
     let mut biggest_job: Option<(String, u64)> = None;
@@ -544,12 +547,16 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
             for w in work.iter().filter(|w| wanted.contains(&w.id)) {
                 if let Some(h) = t.held.get_mut(&w.id) {
                     h.by_hand = true;
+                    h.why = BY_HAND.into();
                 } else if !w.stopped {
                     let name = format!("{} (pid {}, {} MB)", w.name, w.id.pid, w.mem >> 20);
                     say(&format!("paused {name}, as you asked"));
                     let members = pause(w, keeper)?;
                     let (local, unattended, since) = (w.local, w.unattended, Instant::now());
-                    t.held.insert(w.id, Held { name, local, unattended, members, since, by_hand: true, made_room: false });
+                    t.held.insert(
+                        w.id,
+                        Held { name, local, unattended, members, since, by_hand: true, made_room: false, why: BY_HAND.into() },
+                    );
                 }
             }
         }
@@ -779,6 +786,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
                     let name = label(id).1;
                     let quiet = matches!(state.cause, Cause::Load | Cause::Share | Cause::Fair);
                     slow(id, &name, quiet, &table, &kids, t, keeper)?;
+                    t.slowed.entry(id).and_modify(|s| s.why = state.why.into());
                     if !quiet {
                         say(&format!("slowed {name}: {}", state.why));
                         continue;
@@ -860,6 +868,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
                             since: Instant::now(),
                             by_hand: false,
                             made_room,
+                            why: state.why.into(),
                         },
                     );
                 }
@@ -905,6 +914,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
                 Action::Wait => (stuck, asked_help, steps) = (None, false, 0),
             }
         }
+        handover::publish(t, &mut published);
         // Look closer only when seconds matter, as looking costs something too.
         let filling = now.health == Health::Danger && now.cause == Cause::Memory && worse.is_none();
         let tense = strict || filling || growth >= 64 << 20;

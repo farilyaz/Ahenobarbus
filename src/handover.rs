@@ -27,6 +27,7 @@ pub struct Held {
     pub by_hand: bool,
     /// A big one that stopped because memory was short.
     pub made_room: bool,
+    pub why: String,
 }
 
 /// A job on the slower cores.
@@ -38,6 +39,7 @@ pub struct Slowed {
     pub quiet: bool,
     /// When we last looked how far it got, and its CPU time then.
     pub mark: (Instant, u64),
+    pub why: String,
 }
 
 /// Everything that is held back right now.
@@ -60,11 +62,11 @@ pub fn give(t: &Touched) -> io::Result<()> {
     let held = t.held.iter().map(|(id, h)| {
         json!({ "root": text(id), "name": h.name, "members": texts(&mut h.members.iter()),
             "seconds": h.since.elapsed().as_secs(), "local": h.local, "unattended": h.unattended,
-            "by_hand": h.by_hand, "made_room": h.made_room })
+            "by_hand": h.by_hand, "made_room": h.made_room, "why": h.why })
     });
     let slowed = t.slowed.iter().map(|(id, s)| {
         json!({ "slowed": text(id), "name": s.name, "members": texts(&mut s.members.iter()),
-            "seconds": s.since.elapsed().as_secs(), "quiet": s.quiet })
+            "seconds": s.since.elapsed().as_secs(), "quiet": s.quiet, "why": s.why })
     });
     let new = file().with_extension("new");
     fs::write(&new, Value::Array(held.chain(slowed).collect()).to_string())?;
@@ -74,6 +76,7 @@ pub fn give(t: &Touched) -> io::Result<()> {
 fn read(v: &Value, t: &mut Touched) -> Option<()> {
     let yes = |key: &str| v[key].as_bool().unwrap_or(false);
     let (name, now) = (v["name"].as_str()?.to_string(), Instant::now());
+    let why = v["why"].as_str().unwrap_or_default().to_string();
     let since = now.checked_sub(Duration::from_secs(v["seconds"].as_u64()?)).unwrap_or(now);
     // Those that still run.
     let members = v["members"].as_array()?.iter().filter_map(|m| keeper::parse(m.as_str()?));
@@ -83,10 +86,10 @@ fn read(v: &Value, t: &mut Touched) -> Option<()> {
     }
     if let Some(root) = v["slowed"].as_str() {
         let members = members.into_iter().collect();
-        t.slowed.insert(keeper::parse(root)?, Slowed { name, since, members, quiet: yes("quiet"), mark: (now, 0) });
+        t.slowed.insert(keeper::parse(root)?, Slowed { name, since, members, quiet: yes("quiet"), mark: (now, 0), why });
     } else {
         let (local, unattended, by_hand, made_room) = (yes("local"), yes("unattended"), yes("by_hand"), yes("made_room"));
-        let held = Held { name, local, unattended, members, since, by_hand, made_room };
+        let held = Held { name, local, unattended, members, since, by_hand, made_room, why };
         t.held.insert(keeper::parse(v["root"].as_str()?)?, held);
     }
     Some(())
@@ -109,6 +112,51 @@ pub fn take(keeper: &mut Keeper) -> io::Result<Touched> {
     held().try_for_each(|id| keeper.free(*id))?;
     slowed().try_for_each(|id| keeper.unslow(*id))?;
     Ok(Touched::default())
+}
+
+fn list() -> PathBuf {
+    crate::home().join("held")
+}
+
+/// A job that is held back, for agents that ask.
+pub struct Now {
+    pub id: Id,
+    pub name: String,
+    pub paused: bool,
+    pub why: String,
+    pub seconds: u64,
+}
+
+/// Writes down what is held back and why, whenever that has changed. `last` is what it was.
+pub fn publish(t: &Touched, last: &mut Vec<(Id, bool, String)>) {
+    let held = t.held.iter().map(|(id, h)| (*id, true, &h.name, &h.why, h.since));
+    let slowed = t.slowed.iter().filter(|(id, _)| !t.held.contains_key(id));
+    let mut all: Vec<_> = held.chain(slowed.map(|(id, s)| (*id, false, &s.name, &s.why, s.since))).collect();
+    all.sort_by_key(|j| j.0.start);
+    let new: Vec<_> = all.iter().map(|j| (j.0, j.1, j.3.clone())).collect();
+    if new == *last {
+        return;
+    }
+    *last = new;
+    let one = |(id, paused, name, why, since): &(Id, bool, &String, &String, Instant)| {
+        let name = name.split(" (pid").next();
+        let since = mac::now().saturating_sub(since.elapsed().as_micros() as u64);
+        json!({ "id": text(id), "paused": paused, "name": name, "why": why, "since": since })
+    };
+    let _ = fs::write(list(), Value::Array(all.iter().map(one).collect()).to_string());
+}
+
+/// What the guard holds back right now. If it was killed, its safety net has let go of them.
+pub fn now() -> Vec<Now> {
+    let touched = keeper::touched();
+    let all: Value = serde_json::from_str(&fs::read_to_string(list()).unwrap_or_default()).unwrap_or_default();
+    let one = |v: &Value| {
+        let id = keeper::parse(v["id"].as_str()?).filter(|id| touched.contains(id) && mac::id_of(id.pid) == Some(*id))?;
+        let word = |key: &str| v[key].as_str().unwrap_or_default().to_string();
+        let seconds = mac::now().saturating_sub(v["since"].as_u64()?) / 1_000_000;
+        Some(Now { id, name: word("name"), paused: v["paused"].as_bool()?, why: word("why"), seconds })
+    };
+    all.as_array().into_iter().flatten().filter_map(one).collect()
 }
 
 /// True if it was still there.

@@ -485,8 +485,11 @@ fn check_answers_agents() {
         c.args(["check", "--json"]).env("AHENO_HOME", &dir).env("AHENO_TEST_VITALS", dir.join("vitals"));
         String::from_utf8(c.output().unwrap().stdout).unwrap()
     };
-    let want = format!(r#"{{"pid":{},"name":"sleep","state":"paused"}}"#, lab.pid(2));
+    let want =
+        format!(r#"{{"pid":{},"name":"sleep","state":"paused","why":"memory pressure is critical","seconds":"#, lab.pid(2));
     wait_for("the held job to be listed", || held().contains(&want));
+    lab.set(CALM);
+    wait_for("nothing to be listed", || held().contains(r#""held_back":[]"#));
 }
 
 /// Like an agent, so without a terminal. `answer` is what the person clicks.

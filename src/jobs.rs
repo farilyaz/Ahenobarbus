@@ -278,7 +278,8 @@ fn touches(root: i32, all: &[&Proc], t: &Table, safe: &dyn Fn(&Proc) -> bool) ->
     all.iter().copied().chain(above).any(safe)
 }
 
-fn owner(root: i32, t: &Table) -> Id {
+/// The agent that started it, or 0 if there is none.
+pub fn owner(root: i32, t: &Table) -> Id {
     let up = |p: &&Proc| t.get(&p.ppid);
     let Some(mut agent) = std::iter::successors(t.get(&root), up).take(64).find(|p| is_agent(p)) else {
         return Id { pid: 0, start: 0 };

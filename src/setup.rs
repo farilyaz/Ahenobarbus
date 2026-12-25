@@ -19,7 +19,8 @@ pub const AGENTS: &str = "
   ahenobarbus helps this Mac stay responsive when many agents work at once.
 
   aheno check [--json]   ask before heavy work: go, careful or wait
-                         exit code 0 to go ahead, 75 to wait
+                         exit code 0 to go ahead, 75 to wait. It also says what is
+                         wrong, which jobs are held back and why, and which are yours
   aheno run <command>    start heavy work when it is its turn
                          keeps the output and exit code of the command
 

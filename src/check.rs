@@ -1,9 +1,12 @@
 //! `aheno check`: what an agent asks before it starts something heavy.
 use crate::{
-    keeper, mac, mode,
+    guard,
+    handover::{self, Now},
+    jobs, mac, mode,
     policy::{self, Cause, Health, State},
     ui,
 };
+use serde_json::json;
 
 /// "Try again later" in the list of standard exit codes.
 const WAIT_CODE: i32 = 75;
@@ -40,8 +43,24 @@ impl Answer {
     }
 }
 
-fn quoted(text: &str) -> String {
-    serde_json::Value::from(text).to_string()
+fn plural(n: usize) -> String {
+    format!("{n} job{}", if n == 1 { "" } else { "s" })
+}
+
+/// What happens about it, in one or two sentences.
+fn handling(guard: &str, slowed: usize, paused: usize) -> String {
+    let done = match (slowed, paused) {
+        _ if guard == "watching only" => return "Nothing: the guard only watches and writes a log.".into(),
+        _ if guard != "on" => {
+            return "Nothing: the guard is off. If this Mac struggles, ask the person whether to turn it on with: aheno setup"
+                .into()
+        }
+        (0, 0) => return "Nothing is held back.".into(),
+        (s, 0) => format!("slowed {}", plural(s)),
+        (0, p) => format!("paused {}", plural(p)),
+        (s, p) => format!("slowed {} and paused {p}", plural(s)),
+    };
+    format!("aheno {done}. They continue by themselves, so do not kill or restart them.")
 }
 
 /// Prints the answer and returns the exit code: 0 to go ahead, 75 to wait.
@@ -52,28 +71,41 @@ pub fn run(json: bool) -> i32 {
         Some(closed) => (closed, Answer::Wait),
         None => (state, Answer::to(state)),
     };
-    let ids = keeper::touched();
-    let table = if ids.is_empty() { Default::default() } else { mac::processes() };
-    let held: Vec<_> = ids.iter().filter_map(|id| table.get(&id.pid).filter(|p| p.id == *id)).collect();
-    let word = |p: &mac::Proc| if p.stopped { "paused" } else { "slowed" };
+    let held = handover::now();
+    let paused = held.iter().filter(|h| h.paused).count();
+    let handled = handling(ui::guard_mode(), held.len() - paused, paused);
+    let short = state.cause == Cause::Memory;
+    let table = if held.is_empty() && !short { Default::default() } else { mac::processes() };
+    // The agent that asks may have started some of them.
+    let me = jobs::owner(std::process::id() as i32, &table);
+    let own = |h: &Now| me.pid > 0 && jobs::owner(h.id.pid, &table) == me;
+    let word = |h: &Now| if h.paused { "paused" } else { "slowed" };
+    let apps = if short { guard::app_sizes(&table) } else { vec![] };
+    let apps: Vec<_> = apps.into_iter().filter(|(_, mem)| *mem > 512 << 20).take(3).collect();
     if json {
-        let list: Vec<String> =
-            held.iter().map(|p| format!(r#"{{"pid":{},"name":{},"state":"{}"}}"#, p.id.pid, quoted(&p.name), word(p))).collect();
-        println!(
-            r#"{{"answer":"{}","reason":{},"advice":{},"memory_free_percent":{},"heat":"{}","guard":"{}","mode":"{}","held_back":[{}]}}"#,
-            answer.word(),
-            quoted(state.why),
-            quoted(answer.advice()),
-            v.free_pct,
-            ui::heat(v.thermal),
-            ui::guard_mode(),
-            if mode::strict() { "strict" } else { "safe" },
-            list.join(",")
-        );
+        let held: Vec<_> = held
+            .iter()
+            .map(|h| {
+                json!({ "pid": h.id.pid, "name": h.name, "state": word(h), "why": h.why, "seconds": h.seconds,
+                    "started_by_you": own(h) })
+            })
+            .collect();
+        let apps: Vec<_> = apps.iter().map(|(app, mem)| json!({ "name": app, "memory_mb": mem >> 20 })).collect();
+        let out = json!({ "answer": answer.word(), "reason": state.why, "advice": answer.advice(), "handling": handled,
+            "memory_free_percent": v.free_pct, "heat": ui::heat(v.thermal), "guard": ui::guard_mode(),
+            "mode": if mode::strict() { "strict" } else { "safe" }, "held_back": held, "biggest_apps": apps });
+        println!("{out}");
     } else {
         println!("{}: {}. {}", answer.word(), state.why, answer.advice());
-        for p in held {
-            println!("{} for now: {} (pid {}). It continues by itself.", word(p), p.name, p.id.pid);
+        println!("handling: {handled}");
+        for h in &held {
+            let own = if own(h) { ", started by you" } else { "" };
+            let why = if h.why.is_empty() { String::new() } else { format!(": {}", h.why) };
+            println!("  {} for {} s: {} (pid {}{own}){why}", word(h), h.seconds, h.name, h.id.pid);
+        }
+        if !apps.is_empty() {
+            let apps: Vec<_> = apps.iter().map(|(app, mem)| format!("{app} {}", guard::gb(*mem))).collect();
+            println!("biggest apps: {}. Only a person can close them.", apps.join(", "));
         }
     }
     if answer == Answer::Wait {
@@ -99,7 +131,11 @@ mod tests {
         assert_eq!(ask(10, 3), Answer::Wait);
     }
     #[test]
-    fn strange_names_stay_valid_json() {
-        assert_eq!(quoted("a\"b\\c\n"), r#""a\"b\\c\n""#);
+    fn says_what_happens_about_it() {
+        assert_eq!(handling("on", 0, 0), "Nothing is held back.");
+        assert!(handling("on", 1, 0).starts_with("aheno slowed 1 job. "));
+        assert!(handling("on", 2, 1).starts_with("aheno slowed 2 jobs and paused 1. "));
+        assert!(handling("off", 0, 0).contains("aheno setup"));
+        assert!(!handling("watching only", 0, 0).contains("aheno setup"));
     }
 }
