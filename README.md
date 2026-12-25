@@ -11,7 +11,7 @@ Does your Mac lag, freeze or overheat with several Claude Code or Codex agents? 
 [![CI](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml/badge.svg)](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-<img src="assets/load-balancer.webp" width="640" alt="An animation of the idea: six agents send all their jobs to the CPU cores at once, and the Mac freezes. Then aheno collects the jobs in a ring and sends them out one by one, and two cores stay free for you">
+<img src="assets/demo.gif" width="400" alt="The live dashboard: six agents in three apps share a Mac. As it heats up, new jobs wait and the newest are slowed">
 
 </div>
 
