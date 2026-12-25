@@ -4,26 +4,16 @@
 
 **A load balancer for AI agents on your Mac.**
 
-Does your Mac lag, freeze or overheat with several Claude Code or Codex agents? This command-line tool puts what you are using first.
-
-[aheno.xyz](https://aheno.xyz) · Now in the [Claude plugin directory](https://claude.com/plugins)
+Several Claude Code or Codex agents, and your Mac lags, freezes or runs hot?<br>
+This small command-line tool makes them share, and keeps your Mac smooth for you.
 
 [![CI](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml/badge.svg)](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml)
+[![Latest version](https://img.shields.io/github/v/release/farilyaz/ahenobarbus?label=version&color=lightgrey)](https://github.com/farilyaz/ahenobarbus/releases/latest)
 [![MIT license](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-<img src="assets/demo.gif" width="400" alt="The live dashboard: six agents in three apps share a Mac. As it heats up, new jobs wait and the newest are slowed">
+<img src="assets/demo.gif" width="480" alt="The live dashboard: six agents in three apps share a Mac. As it heats up, new jobs wait and the newest are slowed">
 
 </div>
-
-Every agent starts its own builds, tests and scripts, and none of them knows about the others. ahenobarbus is a free macOS CLI that makes them share. The command is `aheno`:
-
-- **You first.** When your Mac struggles while you use it, agents' jobs make room on the fast cores for your browser and apps. They get full speed back when there is room, or when you leave.
-- **Fair shares.** When several agents fill the Mac while you use it, it aims to keep 20% of the CPU free and divides the rest. The greedy one gives way, not the small one.
-- **Wait.** Heavy commands stand in line until there is room.
-- **Ease.** Long loads move to the cooler cores, one job at a time, before your Mac gets hot.
-- **Pause, only when it is urgent.** If memory really runs out, the newest agent jobs pause, and your own builds only after them. They continue where they stopped.
-
-Nothing is ever killed.
 
 ## Install
 
@@ -31,43 +21,70 @@ Nothing is ever killed.
 curl -fsSL https://github.com/farilyaz/ahenobarbus/releases/latest/download/install.sh | sh
 ```
 
-That is one 0.3 MB download, about a second, and one question. Then close the terminal and forget about it: it works in the background, starts at login, and takes less than 1% of one core. Or use Homebrew, then run `aheno setup`:
+One 0.3 MB download and one question. Or with Homebrew:
 
 ```sh
-brew install farilyaz/tap/aheno
+brew install farilyaz/tap/aheno && aheno setup
 ```
 
-### Or let your agent do it
+Then forget about it. It works in the background, starts at login, and uses less than 1% of one core. No account, no admin password, no kernel extension. It only goes online when you run `aheno update`, and `aheno uninstall` turns everything off.
 
-Tell it:
+## What it does
+
+Every agent starts its own builds, tests and scripts, and none of them knows about the others. ahenobarbus does, and takes the gentlest step that helps:
+
+| | When | What happens |
+| --- | --- | --- |
+| **Full&nbsp;speed** | Your Mac is fine | Nothing. Jobs may use all of the CPU |
+| **Wait** | Enough heavy jobs are running | Claude Code's and Codex's next build or test waits for its turn |
+| **Slow&nbsp;down** | It gets hot, memory gets tight, or your apps need room | Agents' jobs move to the slower, cooler cores, usually the newest first |
+| **Pause** | Urgent: memory is almost gone, for example | The newest jobs stop for a moment, then continue where they were |
+
+- **Nothing is ever killed.** Jobs get their full speed back when the trouble is over.
+- **You come first.** The app you are using gets the fast cores, and agents get them back when you leave.
+- **It is fair.** When several agents fill your Mac, the greedy one gives way, not the small one.
+- **It is quiet.** You only get a notification when your Mac needs you, such as when storage is almost full.
+- **It lets go.** If ahenobarbus itself crashes, a small helper gives every job its full speed back.
+
+## For agents
+
+An agent can ask what is wrong, what is being done about it, and what to do next:
+
+```console
+$ aheno check
+careful: the Mac is overheating. Start one heavy job at a time, with: aheno run <command>
+handling: aheno slowed 2 jobs. They continue by themselves, so do not kill or restart them.
+  slowed for 79 s: train.py (pid 2992): the Mac is overheating
+  slowed for 12 s: cargo (pid 31019, started by you): the Mac is overheating
+```
+
+"You" is the agent that asks, so it knows why its build is slow and does not start it again. The exit code is 0 to go ahead and 75 to wait, and `--json` gives the same to scripts. The `handling` part is new in 0.4.3.
+
+`aheno setup` connects Claude Code and Codex, so their heavy commands take turns by themselves. It gives Gemini CLI and OpenCode short instructions.
+
+**Your agent can install it too.** Tell it:
 
 > My Mac freezes when my agents work. Install github.com/farilyaz/ahenobarbus and set it up.
 
-It installs aheno and runs `aheno setup`. Your Mac then asks you for one click, and it watches from then on, also when no agent is looking. In Claude Code you can add the skill for this, so it knows what to do when your Mac struggles:
+Your Mac then asks you for one click, because only a person should turn this on. In Claude Code, this skill tells it what to do when your Mac struggles:
 
 ```
 /plugin install aheno --marketplace farilyaz/ahenobarbus
 ```
 
-There is also a smaller plugin, **Aheno**, in the [Claude plugin directory](https://claude.com/plugins), for Claude Code, Cowork and the Claude apps. It helps Claude find out why your Mac struggles and work more gently, with only what comes with macOS. It does not install the `aheno` tool.
+<sub>The smaller **Aheno** plugin in the [Claude plugin directory](https://claude.com/plugins) also works in Cowork and the Claude apps. It helps Claude find out why your Mac struggles, but does not install this tool.</sub>
 
-`aheno setup` also connects Claude Code and Codex, so that their heavy commands take turns. No account and no admin password, and it only goes online when you run `aheno update`. `aheno uninstall` undoes everything.
+## Commands
 
-## Use
+You need none of these day to day.
 
 ```sh
 aheno              # how your Mac is doing, live
-aheno status       # the same, printed once
-aheno log          # what it held back, and why. --today sums it up
-aheno mode strict  # extra careful: one heavy job at a time
-```
-
-Agents and scripts can ask too:
-
-```sh
-aheno check        # is there room? go, careful or wait
-aheno status --json
+aheno log          # what it did, and why. --today sums it up
+aheno check        # for agents: is there room, and what is going on?
 aheno run <cmd>    # run something heavy when it is its turn
+aheno mode strict  # extra careful: one heavy job at a time
+aheno update       # get the newest version
 ```
 
 ## Does it work?
@@ -79,11 +96,13 @@ aheno run <cmd>    # run something heavy when it is its turn
 | without | **10.4 s** | 10% |
 | with | **0.02 s** | 26% |
 
-One run each. And while memory kept moving to the disk, a pretend app in front was late with 55% of its frames, and with 1% once the jobs moved to the slower cores (medians of 4 short windows each). You trade speed for a Mac that stays usable: held-back jobs take longer. It is early, and we cannot promise that it prevents every crash. [All tests, and what is not proven](docs/tests.md)
+That is one run each, on one Mac. [All tests, and what is not proven](docs/tests.md)
+
+**What it cannot do:** slowed jobs take longer, and it cannot help when your browser or another app uses all the memory. It is still early, and we cannot promise that it prevents every crash. On Intel Macs, which have no slower cores, jobs pause when it gets hot. macOS only.
 
 ## More
 
-[Website](https://aheno.xyz) · [How it works](docs/details.md) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/farilyaz/ahenobarbus/issues) · [MIT license](LICENSE)
+[Website](https://aheno.xyz) · [How it works](docs/details.md) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/farilyaz/ahenobarbus/issues)
 
 **Tried it?** `aheno log --share` prints how it went, without any names. [Tell me](https://github.com/farilyaz/ahenobarbus/issues/new?template=how-it-went.yml), also if it did not help.
 
