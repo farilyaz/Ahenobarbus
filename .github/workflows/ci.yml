@@ -22,6 +22,14 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       # For the test of the installer.
-      - run: HOMEBREW_NO_AUTO_UPDATE=1 brew install fish
+      - name: Get the fish shell
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --retry 3 https://github.com/fish-shell/fish-shell/releases/download/4.10.0/fish-4.10.0.app.zip
+          echo "4d57140838d1f05701c67bce1282c8dde1fc7d1f6ba5693e9dfe8ac14229ceb1  fish-4.10.0.app.zip" | shasum -a 256 -c
+          unzip -q fish-4.10.0.app.zip -d fish
+          fish=$(find "$PWD/fish" -path "*/bin/fish" -type f | head -1)
+          "$fish" --version
+          echo "AHENO_TEST_FISH=$fish" >>"$GITHUB_ENV"
       # All at once is too much for this small machine: it stops answering.
       - run: cargo test --locked -- --test-threads 2

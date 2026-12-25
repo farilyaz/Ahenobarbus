@@ -623,7 +623,9 @@ fn a_first_install_works_in_the_next_window() {
     fs::write(dir.join("bash/.profile"), "export MINE=1\n").unwrap();
     let (ok, said) = install("bash", "/bin/bash");
     assert!(ok && works("bash", "/bin/bash") && !dir.join("bash/.bash_profile").exists(), "{said}");
-    if let Some(fish) = ["/opt/homebrew/bin/fish", "/usr/local/bin/fish"].iter().find(|f| PathBuf::from(f).exists()) {
+    let fish = std::env::var("AHENO_TEST_FISH").unwrap_or("/opt/homebrew/bin/fish".into());
+    if PathBuf::from(&fish).exists() {
+        let fish = fish.as_str();
         let (ok, said) = install("fish", fish);
         assert!(ok && works("fish", fish), "{said}");
         let out = Command::new(fish).args(["-c", "source; complete -C 'aheno mo'"]).stdin(completions("fish")).output().unwrap();
