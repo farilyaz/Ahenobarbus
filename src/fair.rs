@@ -51,6 +51,8 @@ pub struct Fair {
     wants: HashMap<Id, f32>,
     /// How long there has been room, or only one agent, in checks.
     room: u32,
+    /// How long the CPU was not full, in checks.
+    fine: u32,
     /// One core, in percent of the Mac.
     core: f32,
     /// Which part of the cores is fast.
@@ -84,12 +86,13 @@ impl Fair {
         // Also when your own apps fill the Mac, each agent may keep one core busy.
         self.limit = self.limit.max(self.core.min((100.0 - RESERVE) / self.agents().max(1) as f32));
         self.room = if self.total < ROOM || working < 2 { self.room + 1 } else { 0 };
+        self.fine = if self.total > 100.0 - RESERVE { 0 } else { self.fine + 1 };
         let s = |cause| Some(State { health: Health::Strained, cause, why: "every agent gets a fair share" });
         if untouched >= 300.0 {
             None
         } else if working >= 2 && self.total > 100.0 - RESERVE && self.used.keys().any(|id| self.over(*id)) {
             s(Cause::Fair)
-        } else if behind && self.room < 15 {
+        } else if behind && self.room < 15 && self.fine < crate::policy::FINE {
             s(Cause::Behind)
         } else {
             None

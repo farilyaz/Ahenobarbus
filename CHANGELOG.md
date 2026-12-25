@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Slowing down comes first, and pausing is the last resort. A busy disk no longer pauses jobs while there is memory left and nothing lags, and a hot Mac with slower cores pauses them only when macOS calls the heat critical. In two days on one Mac, that was the reason for up to 124 of 136 pauses
+- Slowed jobs get full speed back after a minute without trouble. Before, all of the CPU had to be less than half busy, but slowed jobs can fill the slower cores alone, so they could stay slowed for many minutes on a Mac that was fine
 - A cool Mac with little to do no longer slows anything. aheno eases jobs before the Mac gets warm, and learned from heat how early. Heat from your own apps counted too, so that could sink to 20% of the fast cores, which one job reaches alone. Now it never sinks below 60%
 - The overload notification came while a quarter of the memory was free and aheno had just paused the big job. Now it only comes when memory is really almost gone, or when the Mac lags so much that you notice, for two minutes
 - On a Mac that was hot, slowed jobs stay slowed until it is cool again. Before, they got full speed as soon as it was only warm, and made it hot again, every two minutes

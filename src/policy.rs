@@ -180,7 +180,13 @@ pub struct Sharing {
     all: Option<f32>,
     /// How long there has been room, in checks.
     room: u32,
+    /// How long nothing struggled, in checks.
+    fine: u32,
 }
+
+/// After this many checks without trouble, slowed jobs get their speed back however busy the
+/// Mac is. They can fill the slower cores alone, so waiting for a quiet Mac could take forever.
+pub const FINE: u32 = 60;
 
 impl Sharing {
     /// With more than this taken, your apps start to wait.
@@ -202,12 +208,13 @@ impl Sharing {
         };
         let (fast, all) = (mean(&mut self.fast, fast), mean(&mut self.all, all));
         self.room = if all < Self::ROOM { self.room + 1 } else { 0 };
+        self.fine = if struggling { 0 } else { self.fine + 1 };
         let s = |cause, why| Some(State { health: Health::Strained, cause, why });
         if untouched >= Self::AWAY {
             None
         } else if struggling && fast > Self::FAST && (all > Self::ALL || behind) {
             s(Cause::Share, "keeping the fast cores for your apps")
-        } else if behind && self.room < 15 {
+        } else if behind && self.room < 15 && self.fine < FINE {
             s(Cause::Behind, "keeping the fast cores for your apps")
         } else {
             None
@@ -643,6 +650,15 @@ mod tests {
         for state in [full(), v(1, 12, 0), v(1, 80, 2), calm()] {
             assert_eq!(slow_first(state, false), state, "nothing else changes");
         }
+    }
+    #[test]
+    fn slowed_jobs_that_fill_the_slower_cores_get_their_speed_back() {
+        let mut s = Sharing::default();
+        assert_eq!(s.state(100, 100, 1.0, true, false).unwrap().cause, Cause::Share);
+        assert!((1..FINE).all(|_| s.state(20, 60, 1.0, false, true).is_some_and(|s| s.cause == Cause::Behind)));
+        assert_eq!(s.state(20, 60, 1.0, false, true), None);
+        assert!(s.state(100, 100, 1.0, true, true).is_some(), "trouble starts it again");
+        assert!(s.state(20, 60, 1.0, false, true).is_some());
     }
     #[test]
     fn an_overload_is_mentioned_once_and_only_when_it_lasts() {
