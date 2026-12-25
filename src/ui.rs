@@ -3,7 +3,7 @@ use crate::{
     agents::{self, App},
     balance,
     bars::{self, ink, Cells, Hue, Ink, PAST, WIDE},
-    byhand, guard, jobs, keeper, lists, mac,
+    byhand, jobs, keeper, lists, mac,
     policy::{self, Health},
     queue,
 };
@@ -424,14 +424,7 @@ fn settings() -> (u32, bool) {
 
 /// Looks twice, `gap` apart, because CPU use only exists over time.
 fn look(gap: Duration, services: &jobs::Services) -> View {
-    let (uid, me) = (unsafe { libc::getuid() }, std::process::id() as i32);
-    let allowed = guard::allowed_apps();
-    let may = |p: &mac::Proc| agents::app_name(&mac::path(p.id.pid)).is_some_and(|a| allowed.iter().any(|n| n == a));
-    let find = |t: &jobs::Table| {
-        let mut all = jobs::find(t, None, services, me, uid, &mac::args, &crate::is_queued);
-        all.extend(jobs::locals(t, services, &may, me, uid, &mac::args, &crate::is_queued));
-        all
-    };
+    let find = |t: &jobs::Table| jobs::all(t, &jobs::children(t), None, true, services);
     let table = agents::processes();
     let old_agents = agents::find(&table).iter().map(|a| (a.id, a.cpu_ns)).collect();
     let (before, ticks, cores, start) = (find(&table), mac::cpu_ticks(), mac::core_ticks(), Instant::now());

@@ -357,9 +357,10 @@ impl Budget {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Room {
     /// It needs almost nothing back.
+    #[default]
     Free,
     Fits,
     Short,
@@ -377,7 +378,7 @@ impl Room {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Job {
     pub id: Id,
     pub paused_for: Option<Duration>,
@@ -588,29 +589,7 @@ mod tests {
     const MAX: Duration = Duration::from_secs(90);
 
     fn job(n: u64, paused: Option<u64>) -> Job {
-        Job {
-            id: id(n),
-            paused_for: paused.map(Duration::from_secs),
-            room: Room::Free,
-            settling: false,
-            grace: false,
-            young: false,
-            restored: false,
-            slowed_for: None,
-            hungry: true,
-            starved: false,
-            local: false,
-            unattended: false,
-            long: false,
-            big: true,
-            huge: true,
-            yields: false,
-            behind: false,
-            cool: false,
-            over: false,
-            light: false,
-            app: false,
-        }
+        Job { id: id(n), paused_for: paused.map(Duration::from_secs), hungry: true, big: true, huge: true, ..Job::default() }
     }
     fn slowed(n: u64) -> Job {
         Job { slowed_for: Some(Duration::from_secs(5)), ..job(n, None) }

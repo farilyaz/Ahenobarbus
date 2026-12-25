@@ -33,7 +33,7 @@ const PRIO_DARWIN_BG: libc::c_int = 0x1000;
 
 /// Identifies a process safely. macOS reuses pids, so a pid alone is not enough
 /// to be sure we signal the process we meant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Id {
     pub pid: i32,
     pub start: u64,
@@ -372,8 +372,8 @@ pub fn clock() -> String {
 }
 
 fn text(raw: &[libc::c_char]) -> String {
-    let bytes: Vec<u8> = raw.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
-    String::from_utf8_lossy(&bytes).into_owned()
+    let raw = unsafe { std::slice::from_raw_parts(raw.as_ptr().cast::<u8>(), raw.len()) };
+    String::from_utf8_lossy(raw.split(|c| *c == 0).next().unwrap_or_default()).into_owned()
 }
 
 pub fn processes() -> HashMap<i32, Proc> {

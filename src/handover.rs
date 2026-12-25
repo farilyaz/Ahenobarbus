@@ -7,6 +7,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    collections::{HashMap, HashSet},
     fs, io,
     path::PathBuf,
     thread,
@@ -15,25 +16,35 @@ use std::{
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// A paused job, as the next guard needs to know it.
-pub struct Paused {
-    pub root: Id,
+/// A paused job.
+pub struct Held {
     pub name: String,
-    pub members: Vec<Id>,
-    pub since: Duration,
     pub local: bool,
     pub unattended: bool,
+    pub members: Vec<Id>,
+    pub since: Instant,
+    /// A person paused it in the dashboard, so only a person lets it go on.
     pub by_hand: bool,
+    /// A big one that stopped because memory was short.
     pub made_room: bool,
 }
 
 /// A job on the slower cores.
-pub struct Slow {
-    pub root: Id,
+pub struct Slowed {
     pub name: String,
-    pub members: Vec<Id>,
-    pub since: Duration,
+    pub since: Instant,
+    pub members: HashSet<Id>,
+    /// Only to stay cool, which happens too often to report each time.
     pub quiet: bool,
+    /// When we last looked how far it got, and its CPU time then.
+    pub mark: (Instant, u64),
+}
+
+/// Everything that is held back right now.
+#[derive(Default)]
+pub struct Touched {
+    pub held: HashMap<Id, Held>,
+    pub slowed: HashMap<Id, Slowed>,
 }
 
 fn file() -> PathBuf {
@@ -44,67 +55,60 @@ fn text(id: &Id) -> String {
     format!("{} {}", id.pid, id.start)
 }
 
-pub fn give(all: &[Paused], slowed: &[Slow]) -> io::Result<()> {
-    let one = |p: &Paused| {
-        json!({ "root": text(&p.root), "name": p.name, "members": p.members.iter().map(text).collect::<Vec<_>>(),
-            "seconds": p.since.as_secs(), "local": p.local, "unattended": p.unattended, "by_hand": p.by_hand,
-            "made_room": p.made_room })
-    };
-    let slow = |s: &Slow| {
-        json!({ "slowed": text(&s.root), "name": s.name, "members": s.members.iter().map(text).collect::<Vec<_>>(),
-            "seconds": s.since.as_secs(), "quiet": s.quiet })
-    };
+pub fn give(t: &Touched) -> io::Result<()> {
+    let texts = |members: &mut dyn Iterator<Item = &Id>| members.map(text).collect::<Vec<_>>();
+    let held = t.held.iter().map(|(id, h)| {
+        json!({ "root": text(id), "name": h.name, "members": texts(&mut h.members.iter()),
+            "seconds": h.since.elapsed().as_secs(), "local": h.local, "unattended": h.unattended,
+            "by_hand": h.by_hand, "made_room": h.made_room })
+    });
+    let slowed = t.slowed.iter().map(|(id, s)| {
+        json!({ "slowed": text(id), "name": s.name, "members": texts(&mut s.members.iter()),
+            "seconds": s.since.elapsed().as_secs(), "quiet": s.quiet })
+    });
     let new = file().with_extension("new");
-    fs::write(&new, Value::Array(all.iter().map(one).chain(slowed.iter().map(slow)).collect()).to_string())?;
+    fs::write(&new, Value::Array(held.chain(slowed).collect()).to_string())?;
     fs::rename(new, file())
 }
 
-/// Those that still run.
-fn members(v: &Value) -> Option<Vec<Id>> {
-    let all = v["members"].as_array()?.iter().filter_map(|m| keeper::parse(m.as_str()?));
-    Some(all.filter(|id| mac::id_of(id.pid) == Some(*id)).collect()).filter(|all: &Vec<Id>| !all.is_empty())
-}
-
-fn read_slow(v: &Value) -> Option<Slow> {
-    Some(Slow {
-        root: keeper::parse(v["slowed"].as_str()?)?,
-        name: v["name"].as_str()?.into(),
-        members: members(v)?,
-        since: Duration::from_secs(v["seconds"].as_u64()?),
-        quiet: v["quiet"].as_bool().unwrap_or(false),
-    })
-}
-
-fn read(v: &Value) -> Option<Paused> {
+fn read(v: &Value, t: &mut Touched) -> Option<()> {
     let yes = |key: &str| v[key].as_bool().unwrap_or(false);
-    Some(Paused {
-        root: keeper::parse(v["root"].as_str()?)?,
-        name: v["name"].as_str()?.into(),
-        members: members(v)?,
-        since: Duration::from_secs(v["seconds"].as_u64()?),
-        local: yes("local"),
-        unattended: yes("unattended"),
-        by_hand: yes("by_hand"),
-        made_room: yes("made_room"),
-    })
+    let (name, now) = (v["name"].as_str()?.to_string(), Instant::now());
+    let since = now.checked_sub(Duration::from_secs(v["seconds"].as_u64()?)).unwrap_or(now);
+    // Those that still run.
+    let members = v["members"].as_array()?.iter().filter_map(|m| keeper::parse(m.as_str()?));
+    let members: Vec<Id> = members.filter(|id| mac::id_of(id.pid) == Some(*id)).collect();
+    if members.is_empty() {
+        return None;
+    }
+    if let Some(root) = v["slowed"].as_str() {
+        let members = members.into_iter().collect();
+        t.slowed.insert(keeper::parse(root)?, Slowed { name, since, members, quiet: yes("quiet"), mark: (now, 0) });
+    } else {
+        let (local, unattended, by_hand, made_room) = (yes("local"), yes("unattended"), yes("by_hand"), yes("made_room"));
+        let held = Held { name, local, unattended, members, since, by_hand, made_room };
+        t.held.insert(keeper::parse(v["root"].as_str()?)?, held);
+    }
+    Some(())
 }
 
 /// What the guard before us left. Our own safety net knows about it first.
-pub fn take(keeper: &mut Keeper) -> io::Result<(Vec<Paused>, Vec<Slow>)> {
-    let Ok(text) = fs::read_to_string(file()) else { return Ok(Default::default()) };
+pub fn take(keeper: &mut Keeper) -> io::Result<Touched> {
+    let mut t = Touched::default();
+    let Ok(text) = fs::read_to_string(file()) else { return Ok(t) };
     let all: Value = serde_json::from_str(&text).unwrap_or_default();
-    let all = all.as_array().map(Vec::as_slice).unwrap_or_default();
-    let paused: Vec<Paused> = all.iter().filter_map(read).collect();
-    let slowed: Vec<Slow> = all.iter().filter_map(read_slow).collect();
-    paused.iter().flat_map(|p| &p.members).try_for_each(|id| keeper.hold(*id))?;
-    slowed.iter().flat_map(|s| &s.members).try_for_each(|id| keeper.slow(*id))?;
+    all.as_array().into_iter().flatten().for_each(|v| _ = read(v, &mut t));
+    let held = || t.held.values().flat_map(|h| &h.members);
+    let slowed = || t.slowed.values().flat_map(|s| &s.members);
+    held().try_for_each(|id| keeper.hold(*id))?;
+    slowed().try_for_each(|id| keeper.slow(*id))?;
     if cancel() {
-        return Ok((paused, slowed));
+        return Ok(t);
     }
     // Too late: everything goes on already.
-    paused.iter().flat_map(|p| &p.members).try_for_each(|id| keeper.free(*id))?;
-    slowed.iter().flat_map(|s| &s.members).try_for_each(|id| keeper.unslow(*id))?;
-    Ok(Default::default())
+    held().try_for_each(|id| keeper.free(*id))?;
+    slowed().try_for_each(|id| keeper.unslow(*id))?;
+    Ok(Touched::default())
 }
 
 /// True if it was still there.

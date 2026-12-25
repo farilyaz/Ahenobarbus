@@ -1,11 +1,14 @@
 //! Finds the heavy work agents start, and never the agents themselves.
 use crate::{
+    agents,
     lists::{self, List},
-    mac::{Id, Proc},
+    mac::{self, Id, Proc},
 };
 use std::collections::{HashMap, HashSet};
 
 pub type Table = HashMap<i32, Proc>;
+/// What each process has started.
+pub type Kids = HashMap<i32, Vec<i32>>;
 
 const AGENTS: &[&str] = &["claude", "codex", "cursor-agent", "gemini", "opencode", "aider", "goose", "amp"];
 pub const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash"];
@@ -148,15 +151,15 @@ fn describe(p: &Proc, args: &dyn Fn(i32) -> Vec<String>) -> String {
     p.name.clone()
 }
 
-pub fn children(t: &Table) -> HashMap<i32, Vec<i32>> {
-    let mut c: HashMap<i32, Vec<i32>> = HashMap::new();
+pub fn children(t: &Table) -> Kids {
+    let mut c = Kids::new();
     for p in t.values() {
         c.entry(p.ppid).or_default().push(p.id.pid);
     }
     c
 }
 
-pub fn tree(root: i32, kids: &HashMap<i32, Vec<i32>>) -> Vec<i32> {
+pub fn tree(root: i32, kids: &Kids) -> Vec<i32> {
     let (mut out, mut seen) = (vec![root], HashSet::from([root]));
     let mut i = 0;
     while i < out.len() {
@@ -188,11 +191,27 @@ pub struct Work {
 /// Process id and label of everything macOS runs as a service.
 pub type Services = HashMap<i32, String>;
 
+/// Everything we may hold back: agents' jobs and, with `locals`, yours after them.
+pub fn all(t: &Table, kids: &Kids, only: Option<i32>, with_locals: bool, services: &Services) -> Vec<Work> {
+    let (me, uid) = (std::process::id() as i32, unsafe { libc::getuid() });
+    let mut work = find(t, kids, only, services, me, uid, &mac::args, &crate::is_queued);
+    if with_locals && only.is_none() {
+        let allowed = crate::guard::allowed_apps();
+        let may = |p: &Proc| {
+            !allowed.is_empty() && agents::app_name(&mac::path(p.id.pid)).is_some_and(|a| allowed.iter().any(|n| n == a))
+        };
+        work.extend(locals(t, kids, services, &may, me, uid, &mac::args, &crate::is_queued));
+    }
+    work
+}
+
 /// `only`: watch just this process as if it were an agent.
 /// `services`: those that agents installed count as their jobs.
 /// `queued`: is this process one of our own `aheno run` wrappers?
-pub fn find(
+#[allow(clippy::too_many_arguments)]
+fn find(
     t: &Table,
+    kids: &Kids,
     only: Option<i32>,
     services: &Services,
     me: i32,
@@ -200,7 +219,6 @@ pub fn find(
     args: &dyn Fn(i32) -> Vec<String>,
     queued: &dyn Fn(&Proc) -> bool,
 ) -> Vec<Work> {
-    let kids = children(t);
     let mut roots = HashSet::new();
     let mut visit: Vec<(i32, bool, bool)> = vec![]; // pid, below a shell, below `aheno run`
     for p in t.values() {
@@ -243,7 +261,7 @@ pub fn find(
         nobody.extend(t.values().filter(left).map(|p| p.id.pid));
         roots.extend(nobody.iter().copied().filter(|pid| t.get(pid).is_some_and(|p| !services.contains_key(&p.id.pid))));
     }
-    let mut all = collect(t, &roots, false, me, uid, args, queued);
+    let mut all = collect(t, kids, &roots, false, me, uid, args, queued);
     all.iter_mut().for_each(|w| w.unattended = nobody.contains(&w.id.pid));
     all
 }
@@ -272,8 +290,10 @@ fn owner(root: i32, t: &Table) -> Id {
     agent.id
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect(
     t: &Table,
+    kids: &Kids,
     roots: &HashSet<i32>,
     local: bool,
     me: i32,
@@ -281,12 +301,11 @@ fn collect(
     args: &dyn Fn(i32) -> Vec<String>,
     queued: &dyn Fn(&Proc) -> bool,
 ) -> Vec<Work> {
-    let kids = children(t);
     let any = !lists::is_empty(List::Protect);
     let mut out: Vec<Work> = roots
         .iter()
         .filter_map(|r| {
-            let all: Vec<&Proc> = tree(*r, &kids).iter().filter_map(|p| t.get(p)).collect();
+            let all: Vec<&Proc> = tree(*r, kids).iter().filter_map(|p| t.get(p)).collect();
             // Never touch other users, ourselves, or a job with an agent inside it.
             if all.iter().any(|p| p.uid != uid || p.id.pid == me || is_agent(p) || queued(p)) {
                 return None;
@@ -317,8 +336,10 @@ fn collect(
 
 /// Heavy programs that are yours: builds and scripts you started in a terminal,
 /// and apps you said may be paused.
-pub fn locals(
+#[allow(clippy::too_many_arguments)]
+fn locals(
     t: &Table,
+    kids: &Kids,
     services: &Services,
     allowed: &dyn Fn(&Proc) -> bool,
     me: i32,
@@ -350,7 +371,7 @@ pub fn locals(
         shell
     };
     let roots = t.values().filter(mine).map(|p| p.id.pid).collect();
-    collect(t, &roots, true, me, uid, args, queued)
+    collect(t, kids, &roots, true, me, uid, args, queued)
 }
 
 #[cfg(test)]
@@ -381,7 +402,10 @@ mod tests {
     }
     fn found(rows: &[(i32, i32, &str)], line: &'static str) -> Vec<i32> {
         let args = move |_| line.split(' ').map(String::from).collect();
-        find(&table(rows), None, &services(), 999, 1, &args, &|p| p.name == "aheno").iter().map(|w| w.id.pid).collect()
+        find(&table(rows), &children(&table(rows)), None, &services(), 999, 1, &args, &|p| p.name == "aheno")
+            .iter()
+            .map(|w| w.id.pid)
+            .collect()
     }
 
     fn services() -> Services {
@@ -394,7 +418,10 @@ mod tests {
             let mut t = table(rows);
             t.values_mut().for_each(|p| p.tty = false);
             let args = move |_| line.split(' ').map(String::from).collect();
-            find(&t, None, &services(), 999, 1, &args, &|_| false).iter().map(|w| (w.id.pid, w.unattended)).collect::<Vec<_>>()
+            find(&t, &children(&t), None, &services(), 999, 1, &args, &|_| false)
+                .iter()
+                .map(|w| (w.id.pid, w.unattended))
+                .collect::<Vec<_>>()
         };
         assert_eq!(look(&[(4, 1, "Python")], "python sweep.py"), [(4, true)], "its agent has ended");
         assert_eq!(look(&[(3, 1, "zsh"), (4, 3, "Python")], "python sweep.py"), [(4, true)]);
