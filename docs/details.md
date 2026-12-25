@@ -102,7 +102,7 @@ Every line is a name, a graph and a value.
 - **cpu:** the last 52 readings, one per second. Old ones fade, and whatever is over your cap is red.
 - **memory:** how full it is. It turns amber, then red, as it runs out.
 - **heat:** empty while all is well. Then a fuse burns towards the bomb as macOS reports more heat.
-- **Apps:** one square per agent. Working ones pulse. Codex runs several agents in one program, so ahenobarbus counts its open conversation files. It never reads them.
+- **Apps:** one square per agent. Working ones are bright and pulse, and "2 of 5 busy" says the same. An agent that waits for an answer, or for a command to finish, is not busy itself. Codex runs several agents in one program, so ahenobarbus counts its open conversation files. It never reads them.
 - **Jobs:** every job is a train. More CPU makes it longer, slowed ones crawl, waiting ones stand still. The number is its share of the whole Mac. Only the five biggest are listed, and paused ones are only counted. Jobs that use little CPU and memory are left out.
 
 ## Agents

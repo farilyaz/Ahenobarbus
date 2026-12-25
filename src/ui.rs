@@ -301,10 +301,12 @@ fn draw(v: &View, frame: usize, space: (usize, usize)) -> Vec<Cells> {
     parts.push(vec![]);
     for a in &v.apps {
         let i = if a.busy > 0 { BRIGHT } else { SOFT };
-        let count = format!("{} agent{}", a.agents, if a.agents == 1 { "" } else { "s" });
-        // Who takes the most?
-        let share = format!("{count} {:.0}%", a.cpu);
-        let count = if a.cpu >= 1.0 && share.len() < VALUES { share } else { count };
+        // Explains the bright squares.
+        let count = match (a.busy, a.agents) {
+            (0, n) => format!("{n} idle"),
+            (_, 1) => "1 working".into(),
+            (busy, n) => format!("{busy} of {n} busy"),
+        };
         parts[2].push(row(&a.name, i, bars::agents(a.agents, a.busy, frame, wide), &count, DIM));
     }
     if v.apps.is_empty() {
@@ -871,8 +873,7 @@ mod tests {
             "49%",
             "hot",
             "Claude app",
-            "3 agents",
-            "2 agents",
+            " busy",
             "slowed",
             "waiting",
             "background jobs     3 running, 24 paused, 1 waiting",

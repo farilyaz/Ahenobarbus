@@ -7,6 +7,7 @@ mod balance;
 mod bars;
 mod byhand;
 mod check;
+mod complete;
 mod connect;
 mod consent;
 mod fair;
@@ -299,6 +300,10 @@ fn main() {
                 Err(e) => fail(&e.to_string()),
             }
         }
+        Some("completions") => match rest {
+            [shell] if complete::script(shell).is_some() => print!("{}", complete::script(shell).unwrap_or_default()),
+            _ => fail("try: aheno completions zsh, bash or fish"),
+        },
         Some("resume") => println!("resumed {} process(es)", keeper::resume_all()),
         Some("run") => {
             let (mut slots, mut wait) = (queue::default_slots(), 60);

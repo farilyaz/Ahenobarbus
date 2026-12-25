@@ -1,5 +1,5 @@
-//! After an update the new guard takes over what the old one had paused, so that not all of
-//! it comes back at once. If no new guard takes it within a few seconds, the old safety net
+//! After an update the new guard takes over what the old one had paused or slowed, so that
+//! not all of it comes back at once. If no new guard takes it within a few seconds, the old safety net
 //! lets everything go on. Whoever removes the file has it, so never both.
 use crate::{
     keeper::{self, Keeper},
@@ -26,6 +26,15 @@ pub struct Paused {
     pub by_hand: bool,
 }
 
+/// A job on the slower cores.
+pub struct Slow {
+    pub root: Id,
+    pub name: String,
+    pub members: Vec<Id>,
+    pub since: Duration,
+    pub quiet: bool,
+}
+
 fn file() -> PathBuf {
     crate::home().join("handover")
 }
@@ -34,14 +43,34 @@ fn text(id: &Id) -> String {
     format!("{} {}", id.pid, id.start)
 }
 
-pub fn give(all: &[Paused]) -> io::Result<()> {
+pub fn give(all: &[Paused], slowed: &[Slow]) -> io::Result<()> {
     let one = |p: &Paused| {
         json!({ "root": text(&p.root), "name": p.name, "members": p.members.iter().map(text).collect::<Vec<_>>(),
             "seconds": p.since.as_secs(), "local": p.local, "unattended": p.unattended, "by_hand": p.by_hand })
     };
+    let slow = |s: &Slow| {
+        json!({ "slowed": text(&s.root), "name": s.name, "members": s.members.iter().map(text).collect::<Vec<_>>(),
+            "seconds": s.since.as_secs(), "quiet": s.quiet })
+    };
     let new = file().with_extension("new");
-    fs::write(&new, Value::Array(all.iter().map(one).collect()).to_string())?;
+    fs::write(&new, Value::Array(all.iter().map(one).chain(slowed.iter().map(slow)).collect()).to_string())?;
     fs::rename(new, file())
+}
+
+/// Those that still run.
+fn members(v: &Value) -> Option<Vec<Id>> {
+    let all = v["members"].as_array()?.iter().filter_map(|m| keeper::parse(m.as_str()?));
+    Some(all.filter(|id| mac::id_of(id.pid) == Some(*id)).collect()).filter(|all: &Vec<Id>| !all.is_empty())
+}
+
+fn read_slow(v: &Value) -> Option<Slow> {
+    Some(Slow {
+        root: keeper::parse(v["slowed"].as_str()?)?,
+        name: v["name"].as_str()?.into(),
+        members: members(v)?,
+        since: Duration::from_secs(v["seconds"].as_u64()?),
+        quiet: v["quiet"].as_bool().unwrap_or(false),
+    })
 }
 
 fn read(v: &Value) -> Option<Paused> {
@@ -49,7 +78,7 @@ fn read(v: &Value) -> Option<Paused> {
     Some(Paused {
         root: keeper::parse(v["root"].as_str()?)?,
         name: v["name"].as_str()?.into(),
-        members: v["members"].as_array()?.iter().filter_map(|m| keeper::parse(m.as_str()?)).collect(),
+        members: members(v)?,
         since: Duration::from_secs(v["seconds"].as_u64()?),
         local: yes("local"),
         unattended: yes("unattended"),
@@ -58,21 +87,21 @@ fn read(v: &Value) -> Option<Paused> {
 }
 
 /// What the guard before us left. Our own safety net knows about it first.
-pub fn take(keeper: &mut Keeper) -> io::Result<Vec<Paused>> {
-    let Ok(text) = fs::read_to_string(file()) else { return Ok(vec![]) };
+pub fn take(keeper: &mut Keeper) -> io::Result<(Vec<Paused>, Vec<Slow>)> {
+    let Ok(text) = fs::read_to_string(file()) else { return Ok(Default::default()) };
     let all: Value = serde_json::from_str(&text).unwrap_or_default();
-    let mut all: Vec<Paused> = all.as_array().into_iter().flatten().filter_map(read).collect();
-    for p in &mut all {
-        p.members.retain(|id| mac::id_of(id.pid) == Some(*id));
-        p.members.iter().try_for_each(|id| keeper.hold(*id))?;
-    }
-    all.retain(|p| !p.members.is_empty());
+    let all = all.as_array().map(Vec::as_slice).unwrap_or_default();
+    let paused: Vec<Paused> = all.iter().filter_map(read).collect();
+    let slowed: Vec<Slow> = all.iter().filter_map(read_slow).collect();
+    paused.iter().flat_map(|p| &p.members).try_for_each(|id| keeper.hold(*id))?;
+    slowed.iter().flat_map(|s| &s.members).try_for_each(|id| keeper.slow(*id))?;
     if cancel() {
-        return Ok(all);
+        return Ok((paused, slowed));
     }
     // Too late: everything goes on already.
-    all.iter().flat_map(|p| &p.members).try_for_each(|id| keeper.free(*id))?;
-    Ok(vec![])
+    paused.iter().flat_map(|p| &p.members).try_for_each(|id| keeper.free(*id))?;
+    slowed.iter().flat_map(|s| &s.members).try_for_each(|id| keeper.unslow(*id))?;
+    Ok(Default::default())
 }
 
 /// True if it was still there.

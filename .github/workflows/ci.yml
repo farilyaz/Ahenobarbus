@@ -21,5 +21,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # For the test of the installer.
+      - run: HOMEBREW_NO_AUTO_UPDATE=1 brew install fish
       # All at once is too much for this small machine: it stops answering.
       - run: cargo test --locked -- --test-threads 2

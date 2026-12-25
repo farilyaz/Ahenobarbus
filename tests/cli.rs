@@ -58,7 +58,47 @@ fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
         sleep(Duration::from_millis(30));
     }
 }
+/// A test that hangs must fail with its name, and not keep everything waiting.
+struct Limit(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Limit {
+    fn start() -> Self {
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (seen, test) = (done.clone(), std::thread::current().name().unwrap_or("a test").to_string());
+        let seconds = std::env::var("AHENO_TEST_LIMIT").ok().and_then(|s| s.parse().ok()).unwrap_or(240);
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(seconds) {
+                sleep(Duration::from_millis(500));
+                if seen.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+            }
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!("\n{test} did not end within {seconds} seconds\n"),
+            );
+            // Everything this test run started, children first.
+            let me = std::process::id();
+            sh(&format!(
+                "end() {{ for p in $(pgrep -P $1); do [ $p = $$ ] || end $p; done; [ $1 = {me} ] || kill $1; }}; end {me} 2>/dev/null"
+            ));
+            std::process::exit(101);
+        });
+        Self(done)
+    }
+}
+
+impl Drop for Limit {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn temp(name: &str) -> PathBuf {
+    // Ends together with the thread of the test.
+    thread_local!(static LIMIT: Limit = Limit::start());
+    LIMIT.with(|_| ());
     let d = std::env::temp_dir().join(format!("aheno-{}-{name}", std::process::id()));
     fs::create_dir_all(&d).unwrap();
     d
@@ -577,6 +617,12 @@ fn a_first_install_works_in_the_next_window() {
     fs::write(dir.join("bash/.profile"), "export MINE=1\n").unwrap();
     let (ok, said) = install("bash", "/bin/bash");
     assert!(ok && works("bash", "/bin/bash") && !dir.join("bash/.bash_profile").exists(), "{said}");
+    if let Some(fish) = ["/opt/homebrew/bin/fish", "/usr/local/bin/fish"].iter().find(|f| PathBuf::from(f).exists()) {
+        let (ok, said) = install("fish", fish);
+        assert!(ok && works("fish", fish), "{said}");
+        let out = Command::new(fish).args(["-c", "source; complete -C 'aheno mo'"]).stdin(completions("fish")).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("mode"), "{out:?}");
+    }
     let (ok, said) = install("other", "/bin/tcsh");
     assert!(ok && said.contains("Add it to your PATH"), "{said}");
 
@@ -891,6 +937,51 @@ fn an_overload_and_low_storage_notify_once() {
     assert_eq!(read().lines().count(), 2, "{}", read());
     vitals("1 80 0 0 5 4100 20 0 2");
     wait_for("the next step", || read().contains("Only 4.1 GB"));
+}
+
+fn completions(shell: &str) -> Stdio {
+    Command::new(BIN).args(["completions", shell]).stdout(Stdio::piped()).spawn().unwrap().stdout.unwrap().into()
+}
+
+#[test]
+fn the_tab_key_completes_commands() {
+    let bash = r#"eval "$(cat)"; COMP_WORDS=(aheno "$1" "$2"); COMP_CWORD=$3; _aheno; echo ${COMPREPLY[@]}"#;
+    let ask = |a: &str, b: &str, n: &str| {
+        let out = Command::new("/bin/bash").args(["-c", bash, "bash", a, b, n]).stdin(completions("bash")).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    assert_eq!((ask("st", "", "1"), ask("mode", "", "2")), ("status".into(), "safe strict".into()));
+    let zsh = r#"autoload -U compinit; compinit -D -u; eval "$(cat)"; echo $_comps[aheno]"#;
+    let out = Command::new("/bin/zsh").args(["-f", "-c", zsh]).stdin(completions("zsh")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "_aheno", "{out:?}");
+}
+
+#[test]
+fn an_update_keeps_slowed_jobs_slowed() {
+    let dir = fs::canonicalize(temp("slowover")).unwrap();
+    fs::write(dir.join("vitals"), HOT).unwrap();
+    let me = std::process::id();
+    let _agent = agent(&dir, "one", &format!("sleep 313.{me} & sleep 1; sleep 314.{me} & wait"));
+    let bin = dir.join("aheno");
+    fs::copy(BIN, &bin).unwrap();
+    let mut c = Command::new(&bin);
+    c.args(["guard", "--enforce", "--min-mb", "0", "--min-cpu", "0", "--agents-only"]);
+    c.env("AHENO_HOME", &dir).env("AHENO_TEST_AGENTS", &dir).env("AHENO_TEST_VITALS", dir.join("vitals"));
+    c.env("AHENO_TICK_MS", "100").env("AHENO_TEST_NOTIFY", dir.join("notes")).env("AHENO_TEST_CPU", "50");
+    let _guard = Kid(c.env("XPC_SERVICE_NAME", "io.github.farilyaz.ahenobarbus").stdout(Stdio::null()).spawn().unwrap());
+    let log = || fs::read_to_string(dir.join("history.log")).unwrap_or_default();
+    wait_for("a slowed job", || log().contains("slowed sleep"));
+    fs::copy(BIN, dir.join("newer")).unwrap();
+    fs::rename(dir.join("newer"), &bin).unwrap();
+    let after = || log().split_once("updated, starting again").map(|(_, text)| text.to_string()).unwrap_or_default();
+    wait_for("the new version", || !after().is_empty());
+    // Jobs that only sleep get full speed after 1.5 seconds, as they get nothing done.
+    sleep(Duration::from_secs(1));
+    assert!(!after().contains("full speed again") && !dir.join("handover").exists(), "{}", log());
+    // The new guard knows about them, or it could not let them go.
+    fs::write(dir.join("vitals"), CALM).unwrap();
+    wait_for("full speed", || after().contains("full speed again"));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

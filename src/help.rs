@@ -29,7 +29,7 @@ pub const ALL: &str = "
     aheno update             get the newest version. It never updates by itself
     aheno uninstall          turn it off, and undo the setup
     aheno mode [safe|strict] safe eases jobs before the Mac struggles, strict long before
-    aheno apps               which apps may be paused as a last resort
+    aheno apps [allow|forbid <name>]   which apps may be paused as a last resort
 
   FOR AGENTS AND SCRIPTS
     aheno check [--json]     is there room for heavy work? go, careful or wait
@@ -65,6 +65,11 @@ pub const OPTIONS: &str = "
     --slots <n>              heavy jobs allowed at once (default: 1 per 8 GB of memory)
     --max-wait <seconds>     longest wait for memory to recover (default: 60)
 
+  aheno completions zsh|bash|fish   lets the Tab key complete commands. Homebrew does this for you.
+    Otherwise add this to ~/.zshrc, after compinit:   eval \"$(aheno completions zsh)\"
+    or this to ~/.bashrc:                             eval \"$(aheno completions bash)\"
+    or for fish:   aheno completions fish > ~/.config/fish/completions/aheno.fish
+
   Your own lists, one name per line
     ~/.aheno/protect         never slow or pause these, such as server.py
     ~/.aheno/heavy           more commands that wait for their turn
@@ -72,7 +77,7 @@ pub const OPTIONS: &str = "
 
 ";
 
-const COMMANDS: &[&str] = &[
+pub const COMMANDS: &[&str] = &[
     "status",
     "top",
     "demo",
@@ -91,6 +96,7 @@ const COMMANDS: &[&str] = &[
     "help",
     "resume",
     "notify",
+    "completions",
     "version",
 ];
 

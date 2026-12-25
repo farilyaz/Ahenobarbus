@@ -5,6 +5,10 @@
 - A notification when your Mac stays overloaded for about two minutes while you use it, with the apps to close. Before, it only came when a crash was near, so an evening of lag went by in silence. At most every three hours
 - A notification when storage runs low: once below 10 GB, once below 5 and once below 2
 - `aheno log --share` prints how it went on your Mac, without names of jobs, files or apps. Nothing is sent
+- The dashboard says how many agents are busy, such as "1 of 5 busy", which explains the bright squares
+- An update no longer gives slowed jobs full speed again for a moment. That made a busy Mac dip
+- `aheno log` says that one heavy job goes on "for now", as it may have to rest later, and repeats such lines at most every ten minutes
+- The Tab key can complete commands: `aheno completions zsh`, `bash` or `fish`. Homebrew sets it up by itself
 - A restart of the guard no longer forgets what it has notified you about
 
 ## 0.4.0

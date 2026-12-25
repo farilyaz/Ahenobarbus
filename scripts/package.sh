@@ -39,6 +39,7 @@ class Aheno < Formula
 
   def install
     bin.install "aheno"
+    generate_completions_from_executable(bin/"aheno", "completions")
   end
 
   def caveats

@@ -500,17 +500,17 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     Action::Wait
 }
 
-/// Strict mode. Every job runs on the efficient cores, so together they cannot fill
-/// the CPU. Unlike above, even the oldest one stops for heat or a busy CPU, for as
-/// long as that lasts.
 /// Why nothing else is held back although memory is short.
 pub fn nothing_more(kept: Option<&str>) -> String {
     match kept {
-        Some(job) => format!("the last heavy job keeps running, so that it can finish: {job}"),
+        Some(job) => format!("one heavy job goes on for now: {job}"),
         None => "nothing left to hold back".into(),
     }
 }
 
+/// Strict mode. Every job runs on the efficient cores, so together they cannot fill
+/// the CPU. Unlike above, even the oldest one stops for heat or a busy CPU, for as
+/// long as that lasts.
 pub fn decide_strict(state: State, jobs: &[Job]) -> Action {
     let running = || jobs.iter().filter(|j| j.paused_for.is_none());
     if let Some(j) = running().find(|j| j.slowed_for.is_none() && !j.app) {
@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn the_last_job_runs_on_purpose_and_the_log_says_so() {
         assert_eq!(decide(full(), &[job(1, None)], MAX), Action::Wait);
-        assert!(nothing_more(Some("seeds.py")).ends_with("can finish: seeds.py"));
+        assert!(nothing_more(Some("seeds.py")).ends_with("for now: seeds.py"));
         assert_eq!(nothing_more(None), "nothing left to hold back");
     }
     #[test]

@@ -262,22 +262,29 @@ pub fn run(o: Options) -> io::Result<()> {
     let _ = crate::ui::save_settings(o.cpu_cap, o.enforce);
     let mut keeper = Keeper::start()?;
     let mut touched = Touched::default();
-    for p in handover::take(&mut keeper)? {
+    let (paused, slowed) = handover::take(&mut keeper)?;
+    for s in slowed {
+        println!("still slowed: {}", s.name);
+        let since = Instant::now().checked_sub(s.since).unwrap_or_else(Instant::now);
+        let members = s.members.into_iter().collect();
+        touched.slowed.insert(s.root, Slowed { name: s.name, since, members, quiet: s.quiet, mark: (Instant::now(), 0) });
+    }
+    for p in paused {
         println!("still paused: {}", p.name);
         let since = Instant::now().checked_sub(p.since).unwrap_or_else(Instant::now);
         let (local, unattended, by_hand) = (p.local, p.unattended, p.by_hand);
         touched.held.insert(p.root, Held { name: p.name, local, unattended, members: p.members, since, by_hand });
     }
     let result = watch(&o, tick, &mut keeper, &mut touched);
-    for (id, s) in &touched.slowed {
-        say(&format!("full speed again: {}", s.name));
-        let _ = unslow(*id, s, &mut keeper);
-    }
     if touched.updated {
         // Only comes back if that did not work.
         let e = start_again(&touched, &mut keeper);
         handover::cancel();
         say(&format!("could not start the new version: {e}"));
+    }
+    for (id, s) in &touched.slowed {
+        say(&format!("full speed again: {}", s.name));
+        let _ = unslow(*id, s, &mut keeper);
     }
     for h in touched.held.values() {
         say(&format!("resumed {}", h.name));
@@ -299,7 +306,15 @@ fn start_again(t: &Touched, keeper: &mut Keeper) -> io::Error {
         by_hand: h.by_hand,
     };
     let all: Vec<Paused> = t.held.iter().map(paused).collect();
-    match std::env::current_exe().and_then(|me| handover::give(&all).and_then(|()| keeper.hand_over()).map(|()| me)) {
+    let slow = |(id, s): (&Id, &Slowed)| handover::Slow {
+        root: *id,
+        name: s.name.clone(),
+        members: s.members.iter().copied().collect(),
+        since: s.since.elapsed(),
+        quiet: s.quiet,
+    };
+    let slowed: Vec<handover::Slow> = t.slowed.iter().map(slow).collect();
+    match std::env::current_exe().and_then(|me| handover::give(&all, &slowed).and_then(|()| keeper.hand_over()).map(|()| me)) {
         Ok(me) => std::process::Command::new(me).args(std::env::args_os().skip(1)).exec(),
         Err(e) => e,
     }
@@ -330,6 +345,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         (Fair::new(cores.len(), mac::fast_cores()), None::<State>, HashMap::<Id, (u64, u64)>::new());
     let mut evened: Option<Instant> = None;
     let mut others_moved = Instant::now();
+    let mut told_stuck: Option<Instant> = None;
     let mut late = Duration::ZERO;
     let mut strict = false;
     let mut last_health = None;
@@ -888,6 +904,11 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                         }
                     } else if let Some((app, mem)) = biggest_app(&table).filter(|_| long && !asked_help) {
                         asked_help = true;
+                        // It can come and go all evening.
+                        if told_stuck.is_some_and(|at: Instant| at.elapsed() < tick * 600) {
+                            continue;
+                        }
+                        told_stuck = Some(Instant::now());
                         let gb = mem as f64 / (1u64 << 30) as f64;
                         // One job always runs, so that something finishes. Say so, or it looks forgotten.
                         let kept = list.iter().find(|j| j.big && j.paused_for.is_none()).map(|j| label(j.id).1);
