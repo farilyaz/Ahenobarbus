@@ -254,7 +254,6 @@ pub fn heavy_words(words: &[String]) -> Option<String> {
     // `pnpm -r test`
     let flags = if options.is_empty() { 0 } else { left.iter().take_while(|w| w.starts_with('-')).count() };
     let rest = &left[flags..];
-    let plain = |from: &[String]| from.iter().position(|w| !w.starts_with('-') && !w.starts_with('+'));
     let named = |script: &str| script.split(['/', ':', '_', '-', '.']).any(|part| HEAVY_SCRIPTS.contains(&part));
     match program {
         "aheno" if rest.first().is_some_and(|w| w == "run") => {
@@ -289,8 +288,7 @@ pub fn heavy_words(words: &[String]) -> Option<String> {
             if rest.first().is_some_and(|w| w.contains('/') && !w.ends_with(".py")) {
                 return heavy_words(rest);
             }
-            return plain(rest)
-                .filter(|i| *i == 0)
+            return crate::jobs::script_at(rest)
                 .map(|i| &rest[i])
                 .filter(|s| s.ends_with(".py") && named(s))
                 .map(|s| s.rsplit('/').next().unwrap_or(s).to_string());
@@ -769,6 +767,7 @@ mod tests {
             ("bash -e scripts/run-tests.sh", "run-tests.sh"),
             ("sh -c 'make'", "make"),
             ("python3 render.py 4", "render.py"),
+            ("python3 -u -W ignore src/render.py", "render.py"),
             ("pnpm -w test", "pnpm test"),
             ("make clean all", "make"),
             ("ffmpeg -i a.mov b.mp4", "ffmpeg"),

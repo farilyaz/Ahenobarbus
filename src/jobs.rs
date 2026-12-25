@@ -114,12 +114,29 @@ pub fn is_dev_tool(p: &Proc) -> bool {
     name.starts_with("python") || is(JS, &name) || is(DEV, &name)
 }
 
+/// Where the script is, among the words after `python` or `node`. Some options are
+/// followed by a word that is not the script: `python -W ignore train.py`.
+pub fn script_at(args: &[String]) -> Option<usize> {
+    const TAKES_ONE: &[&str] = &["-W", "-X", "--check-hash-based-pycs", "-r", "--require", "--import", "--loader"];
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        match word.as_str() {
+            "-c" | "-e" | "-" => return None,
+            w if TAKES_ONE.contains(&w) => i += 2,
+            w if w.starts_with('-') => i += 1,
+            _ => return Some(i),
+        }
+    }
+    None
+}
+
 /// "Python" says little, so use the script it runs.
 fn describe(p: &Proc, args: &dyn Fn(i32) -> Vec<String>) -> String {
     let name = p.name.to_lowercase();
     if name.starts_with("python") || is(JS, &name) {
         let line = args(p.id.pid);
-        let script = line.iter().skip(1).find(|a| !a.starts_with('-')).filter(|_| !line.iter().any(|a| a == "-c" || a == "-e"));
+        let rest = line.get(1..).unwrap_or_default();
+        let script = script_at(rest).map(|i| &rest[i]);
         if let Some(file) = script.and_then(|s| s.rsplit('/').next()).filter(|s| !s.is_empty()) {
             return file.chars().take(40).collect();
         }
@@ -413,6 +430,8 @@ mod tests {
         let name = |line: &'static str| describe(&t[&4], &move |_| line.split(' ').map(String::from).collect());
         assert_eq!(name("python -B /a/b/search.py --fast"), "search.py");
         assert_eq!(name("python -m pytest"), "pytest");
+        assert_eq!(name("python -u -W ignore -X dev a/train.py -c 3"), "train.py");
+        assert_eq!(name("node -r dotenv/config /a/vitest.mjs"), "vitest.mjs");
         assert_eq!(name("python -c print(1)"), "Python");
     }
     #[test]
