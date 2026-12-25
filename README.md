@@ -6,7 +6,7 @@
 
 Does your Mac lag, freeze or overheat with several Claude Code or Codex agents? This command-line tool puts what you are using first.
 
-[aheno.xyz](https://aheno.xyz)
+[aheno.xyz](https://aheno.xyz) · Now in the [Claude plugin directory](https://claude.com/plugins)
 
 [![CI](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml/badge.svg)](https://github.com/farilyaz/ahenobarbus/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
@@ -48,6 +48,8 @@ It installs aheno and runs `aheno setup`. Your Mac then asks you for one click, 
 ```
 /plugin install aheno --marketplace farilyaz/ahenobarbus
 ```
+
+There is also a smaller plugin, **Aheno**, in the [Claude plugin directory](https://claude.com/plugins), for Claude Code, Cowork and the Claude apps. It helps Claude find out why your Mac struggles and work more gently, with only what comes with macOS. It does not install the `aheno` tool.
 
 `aheno setup` also connects Claude Code and Codex, so that their heavy commands take turns. No account and no admin password, and it only goes online when you run `aheno update`. `aheno uninstall` undoes everything.
 
