@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `aheno update` and the installer no longer restart the guard by force, which let everything go on at once for a moment. It switches to the new version by itself. Updates from 0.4.1 and older still do it one last time
+
 ## 0.4.1
 
 - A notification when your Mac stays overloaded for about two minutes while you use it, with the apps to close. Before, it only came when a crash was near, so an evening of lag went by in silence. At most every three hours

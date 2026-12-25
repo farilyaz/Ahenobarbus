@@ -24,6 +24,7 @@ main() {
 
     folder=$(pick)
     mkdir -p "$folder"
+    before=$("$folder/aheno" --version 2>/dev/null || true)
     # Copy first and then rename, so a running guard is never left without its program.
     cp "$temp/aheno" "$folder/.aheno-new"
     mv -f "$folder/.aheno-new" "$folder/aheno"
@@ -44,8 +45,13 @@ main() {
 
     # Protection is the point, so it is on from the start. After an update, what you chose stays.
     if [ -f "$HOME/Library/LaunchAgents/io.github.farilyaz.ahenobarbus.plist" ]; then
-        launchctl kickstart -k "gui/$(id -u)/io.github.farilyaz.ahenobarbus" >/dev/null 2>&1 || true
-        echo "What you had turned on now uses this version."
+        # The guard notices a new version by itself, and keeps paused jobs paused meanwhile.
+        # Only the oldest ones have to be started again.
+        case "$before" in
+            "aheno 0.1."* | "aheno 0.2."*)
+                launchctl kickstart -k "gui/$(id -u)/io.github.farilyaz.ahenobarbus" >/dev/null 2>&1 || true ;;
+        esac
+        echo "What you had turned on stays on, and uses this version within a minute."
     elif [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
         "$folder/aheno" setup </dev/tty || echo "Turn it on with: $aheno setup"
     else

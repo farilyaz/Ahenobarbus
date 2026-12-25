@@ -592,11 +592,17 @@ fn a_first_install_works_in_the_next_window() {
         sh(&format!("cd '{}'; rm -f *.tar.*; for c in arm64 x86_64; do {each}; done", shop.display()));
     };
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh");
+    // Nothing here may restart a real guard.
+    let (fake, called) = (dir.join("fake"), dir.join("called"));
+    fs::create_dir_all(&fake).unwrap();
+    fs::write(fake.join("launchctl"), format!("#!/bin/sh\necho \"$@\" >>'{}'\n", called.display())).unwrap();
+    sh(&format!("chmod +x '{}/launchctl'", fake.display()));
+    let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", fake.display());
     let install = |home: &str, shell: &str| {
         let home = dir.join(home);
         fs::create_dir_all(&home).unwrap();
         let mut c = Command::new("/bin/sh");
-        c.arg(script).env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").env("SHELL", shell);
+        c.arg(script).env_clear().env("HOME", &home).env("PATH", path.as_str()).env("SHELL", shell);
         let out = c.env("AHENO_FROM", format!("file://{}", shop.display())).stdin(Stdio::null()).output().unwrap();
         (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
     };
@@ -630,6 +636,18 @@ fn a_first_install_works_in_the_next_window() {
         assert!(ok && works("fish", fish), "{said}");
         let out = Command::new(fish).args(["-c", "source; complete -C 'aheno mo'"]).stdin(completions("fish")).output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("mode"), "{out:?}");
+    }
+    // With protection on. The guard switches by itself, but the oldest versions cannot.
+    let on = dir.join("on");
+    fs::create_dir_all(on.join("Library/LaunchAgents")).unwrap();
+    fs::create_dir_all(on.join(".local/bin")).unwrap();
+    fs::write(on.join("Library/LaunchAgents/io.github.farilyaz.ahenobarbus.plist"), "").unwrap();
+    for (old, restarts) in [("0.4.1", false), ("0.2.2", true)] {
+        fs::write(on.join(".local/bin/aheno"), format!("#!/bin/sh\necho aheno {old}\n")).unwrap();
+        sh(&format!("chmod +x '{}/.local/bin/aheno'", on.display()));
+        let (ok, said) = install("on", "/bin/zsh");
+        assert!(ok && said.contains("stays on"), "{said}");
+        assert_eq!(called.exists(), restarts, "from {old}: {said}");
     }
     let (ok, said) = install("other", "/bin/tcsh");
     assert!(ok && said.contains("Add it to your PATH"), "{said}");
