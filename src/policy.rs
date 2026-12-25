@@ -102,6 +102,41 @@ pub fn crisis(v: Vitals, swap_growth: u64, stalls: usize) -> Option<(Cause, &'st
     }
 }
 
+/// Notices when a Mac stays overloaded although jobs are held back already. Bad moments add
+/// up and good ones take away, as an overloaded Mac is not bad in every single second.
+pub struct Overload {
+    bad: u32,
+    told: bool,
+}
+
+impl Overload {
+    /// Two minutes more bad than good.
+    const LONG: u32 = 120;
+
+    pub fn new() -> Self {
+        Self { bad: 0, told: false }
+    }
+    /// Once per check. True once, when it is time to say something.
+    pub fn see(&mut self, now: State, free_pct: i32, there: bool) -> bool {
+        let bad = there && now.health == Health::Danger && (now.cause == Cause::Memory || free_pct <= 20);
+        self.bad = if bad { (self.bad + 1).min(Self::LONG * 2) } else { self.bad.saturating_sub(1) };
+        self.told &= self.bad > 0;
+        let tell = self.bad >= Self::LONG && !self.told;
+        self.told |= tell;
+        tell
+    }
+}
+
+/// Gigabytes of free storage worth a warning, each only once.
+const STORAGE: [u64; 3] = [2, 5, 10];
+/// With this much again, the next time is a new one.
+pub const STORAGE_FINE: u64 = 15_000;
+
+/// Which warning is due, when `told` was the last one.
+pub fn storage(free_mb: u64, told: Option<u64>) -> Option<u64> {
+    STORAGE.into_iter().find(|gb| free_mb < gb * 1000).filter(|gb| told.is_none_or(|t| *gb < t))
+}
+
 /// Puts what you are using first. macOS copes well with many busy jobs, until memory
 /// has to move to the disk as well. So when a full Mac struggles while you are at it,
 /// agents' jobs use the slower cores. The oldest keeps a fast one, unless it fills them all by
@@ -551,6 +586,26 @@ mod tests {
         assert_eq!(decide(state(Health::Danger, "swapping"), &jobs, MAX), Action::Pause(id(2)));
         assert_eq!(decide(state(Health::Danger, "swapping"), &[job(1, None), small(3)], MAX), Action::Wait);
         assert_eq!(decide(state(Health::Danger, CRITICAL), &jobs, MAX), Action::Pause(id(3)), "now everything counts");
+    }
+    #[test]
+    fn an_overload_is_mentioned_once_and_only_when_it_lasts() {
+        let (bad, hot) = (full(), v(1, 40, 2));
+        let mut o = Overload::new();
+        assert!((0..119).all(|_| !o.see(bad, 12, true)) && o.see(bad, 12, true));
+        assert!((0..5000).all(|_| !o.see(bad, 12, true)), "once is enough");
+        assert!((0..240).all(|_| !o.see(calm(), 60, true)));
+        assert_eq!((0..500).filter(|_| o.see(bad, 12, true)).count(), 1, "a new one");
+        let mut o = Overload::new();
+        assert!((0..5000).all(|i| !o.see(if i % 2 == 0 { bad } else { calm() }, 12, true)), "it comes and goes");
+        assert!((0..5000).all(|_| !o.see(bad, 12, false)), "nobody is there");
+        assert!((0..5000).all(|_| !o.see(hot, 40, true)), "only hot, with enough memory");
+        assert_eq!((0..5000).filter(|i| o.see(if i % 3 == 0 { calm() } else { hot }, 15, true)).count(), 1);
+    }
+    #[test]
+    fn low_storage_is_mentioned_once_per_step() {
+        assert_eq!([34_000, 9_900, 4_000, 1_000].map(|mb| storage(mb, None)), [None, Some(10), Some(5), Some(2)]);
+        assert_eq!([9_000, 4_900, 1_900].map(|mb| storage(mb, Some(10))), [None, Some(5), Some(2)]);
+        assert_eq!([12_000, 9_000, 1_000].map(|mb| storage(mb, Some(2))), [None; 3], "it was said already");
     }
     #[test]
     fn a_hot_mac_is_not_heated_by_what_comes_back() {

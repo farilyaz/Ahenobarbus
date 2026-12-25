@@ -142,7 +142,13 @@ While protection is on, pick a job in `aheno` with the arrow keys and press `p`.
 
 ## Notifications
 
-Slowing and pausing jobs happens in silence. You only hear about it when your Mac is about to crash and holding jobs back did not help within 10 seconds. That is at most once a day, with the app to close:
+Slowing and pausing jobs happens in silence. You only hear about what aheno cannot solve alone, and it names the apps that use the most.
+
+**Your Mac is overloaded.** You are using it, and for about two minutes memory was running out, or it was hot with 20% or less of memory free, although jobs were held back already. Once, until that is over, and at most every three hours.
+
+**Storage is almost full.** Once below 10 GB, once below 5 and once below 2. After that it is silent until 15 GB are free again. It has to stay low for a minute, as builds need a lot for a moment.
+
+**Your Mac is about to crash.** At most once a day, when one of these lasts for 10 seconds:
 
 - 4% or less of memory is free, or 10% or less while macOS reports critical memory pressure
 - swap is about to fill the disk

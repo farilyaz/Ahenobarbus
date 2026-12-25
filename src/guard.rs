@@ -339,6 +339,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut settling: Option<(Id, Instant)> = None;
     // Since when it is hot while you use the Mac.
     let mut hot_since: Option<Instant> = None;
+    let mut overload = policy::Overload::new();
+    let mut storage_low = 0u32;
     let mut theirs: HashMap<Id, Instant> = HashMap::new();
     let ram = mac::ram();
     let mut said: HashMap<&str, Instant> = HashMap::new();
@@ -446,12 +448,32 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     }),
                 };
                 let text = text.unwrap_or("Save your work, and close what you do not need.".into());
-                if alerts.send(&format!("ahenobarbus: {title}"), &text) {
+                if alerts.send(crate::alert::CRISIS, &format!("ahenobarbus: {title}"), &text) {
                     say(&format!("notified you: {title}. {text}"));
                 }
             }
         } else {
             crisis = None;
+            let there = now.health == Health::Danger && mac::untouched() < HERE;
+            if overload.see(now, vitals.free_pct, there) {
+                let busy = apps.iter().map(|a| a.busy).sum::<usize>();
+                let who = if busy > 1 { format!("{busy} agents are working at once. ") } else { String::new() };
+                let gb = |mem: u64| mem as f64 / (1u64 << 30) as f64;
+                let most: Vec<_> = app_sizes(&table).into_iter().filter(|(_, mem)| *mem > 512 << 20).take(2).collect();
+                let most: Vec<_> = most.iter().map(|(app, mem)| format!("{app} uses {:.1} GB", gb(*mem))).collect();
+                let most = if most.is_empty() { String::new() } else { format!("{}. ", most.join(", ")) };
+                let text = format!("{who}{most}Close what you do not need, or your Mac will keep lagging.");
+                if alerts.send(crate::alert::OVERLOAD, "ahenobarbus: too much is running, your Mac is getting cooked", &text) {
+                    say(&format!("notified you: too much is running. {text}"));
+                }
+            }
+        }
+        // Builds use a lot for a moment, so it has to stay low.
+        storage_low = if policy::storage(vitals.disk_mb, None).is_some() { storage_low + 1 } else { 0 };
+        if storage_low >= 60 || vitals.disk_mb >= policy::STORAGE_FINE {
+            if let Some(text) = alerts.storage(vitals.disk_mb) {
+                say(&format!("notified you: {text}"));
+            }
         }
         if o.only.is_none() && (agents_at.elapsed() >= tick * 2 || agent_cpu.is_empty()) {
             let found = agents::find(&table);

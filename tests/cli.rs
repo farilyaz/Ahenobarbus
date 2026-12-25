@@ -864,6 +864,36 @@ fn jobs_take_turns_when_the_mac_stays_hot_while_you_use_it() {
 }
 
 #[test]
+fn an_overload_and_low_storage_notify_once() {
+    let dir = temp("warn");
+    let vitals = |text: &str| fs::write(dir.join("vitals"), text).unwrap();
+    let read = || fs::read_to_string(dir.join("notes")).unwrap_or_default();
+    let start = || {
+        let mut c = Command::new(BIN);
+        c.args(["guard", "--agents-only"]).env("AHENO_HOME", &dir).env("AHENO_TEST_AGENTS", &dir);
+        c.env("AHENO_TEST_VITALS", dir.join("vitals")).env("AHENO_TICK_MS", "20").env("AHENO_TEST_NOTIFY", dir.join("notes"));
+        Kid(c.stdout(Stdio::null()).spawn().unwrap())
+    };
+    // Bad, but nobody is there.
+    vitals("2 12 0 0 50 99999 20 0 600");
+    let guard = start();
+    sleep(Duration::from_secs(5));
+    assert_eq!(read(), "");
+    vitals("2 12 0 0 50 99999 20 0 2");
+    wait_for("the warning", || read().contains("too much is running"));
+    vitals("1 80 0 0 5 8200 20 0 2");
+    wait_for("the other warning", || read().contains("Only 8.2 GB of storage is left"));
+    drop(guard);
+    // A new guard still knows.
+    vitals("2 12 0 0 50 8100 20 0 2");
+    let _guard = start();
+    sleep(Duration::from_secs(5));
+    assert_eq!(read().lines().count(), 2, "{}", read());
+    vitals("1 80 0 0 5 4100 20 0 2");
+    wait_for("the next step", || read().contains("Only 4.1 GB"));
+}
+
+#[test]
 fn an_update_keeps_paused_jobs_paused() {
     let dir = fs::canonicalize(temp("handover")).unwrap();
     fs::write(dir.join("vitals"), DANGER).unwrap();
