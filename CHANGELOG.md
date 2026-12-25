@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
+
+In short: every agent gets a fair share of the CPU, heavy commands wait in a fair line for the memory they need, setup is one question, and the guard itself needs about half the CPU. To get it, run the install line again, or `brew upgrade aheno`. From now on `aheno update` does it.
 
 - A command that only writes a file or runs a script with `<<EOF` no longer waits because of a word in that text. After a comment with an apostrophe, heavy commands are recognized again
 - While memory is only tight, small jobs are left alone, as holding them back frees nothing. In one day, 27 of 51 slowed jobs held less than 100 MB

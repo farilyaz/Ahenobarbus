@@ -7,7 +7,7 @@
       "name": "aheno",
       "source": "./",
       "strict": false,
-      "version": "0.3.0",
+      "version": "0.3.1",
       "skills": ["./skills/mac-freezing"],
       "description": "Keeps your Mac responsive while many AI agents run"
     }
