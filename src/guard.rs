@@ -47,6 +47,8 @@ struct Held {
     since: Instant,
     /// A person paused it in the dashboard, so only a person lets it go on.
     by_hand: bool,
+    /// A big one that stopped because memory was short.
+    made_room: bool,
 }
 impl Held {
     /// Memory that has to come back before it can really go on.
@@ -272,8 +274,8 @@ pub fn run(o: Options) -> io::Result<()> {
     for p in paused {
         println!("still paused: {}", p.name);
         let since = Instant::now().checked_sub(p.since).unwrap_or_else(Instant::now);
-        let (local, unattended, by_hand) = (p.local, p.unattended, p.by_hand);
-        touched.held.insert(p.root, Held { name: p.name, local, unattended, members: p.members, since, by_hand });
+        let (local, unattended, by_hand, made_room) = (p.local, p.unattended, p.by_hand, p.made_room);
+        touched.held.insert(p.root, Held { name: p.name, local, unattended, members: p.members, since, by_hand, made_room });
     }
     let result = watch(&o, tick, &mut keeper, &mut touched);
     if touched.updated {
@@ -304,6 +306,7 @@ fn start_again(t: &Touched, keeper: &mut Keeper) -> io::Error {
         local: h.local,
         unattended: h.unattended,
         by_hand: h.by_hand,
+        made_room: h.made_room,
     };
     let all: Vec<Paused> = t.held.iter().map(paused).collect();
     let slow = |(id, s): (&Id, &Slowed)| handover::Slow {
@@ -557,7 +560,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     say(&format!("paused {name}, as you asked"));
                     let members = pause(w, keeper)?;
                     let (local, unattended, since) = (w.local, w.unattended, Instant::now());
-                    t.held.insert(w.id, Held { name, local, unattended, members, since, by_hand: true });
+                    t.held.insert(w.id, Held { name, local, unattended, members, since, by_hand: true, made_room: false });
                 }
             }
         }
@@ -721,7 +724,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
             long: here && age(id.start) >= LONG,
             big: true,
             huge: true,
-            yields: you_wait && !h.local,
+            yields: here && h.made_room && !h.local,
             behind,
             cool: false,
             over: false,
@@ -865,6 +868,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                         continue;
                     }
                     say(&format!("paused {name}: {}", state.why));
+                    let made_room = state.cause == Cause::Memory && list.iter().any(|j| j.id == id && j.huge);
                     if too_hot && state.cause == Cause::Heat && mac::has_cool_cores() {
                         // One at a time, to see whether that is enough.
                         hot_since = Instant::now().checked_sub(tick * 45);
@@ -872,7 +876,15 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     }
                     t.held.insert(
                         id,
-                        Held { name, local: w.local, unattended: w.unattended, members, since: Instant::now(), by_hand: false },
+                        Held {
+                            name,
+                            local: w.local,
+                            unattended: w.unattended,
+                            members,
+                            since: Instant::now(),
+                            by_hand: false,
+                            made_room,
+                        },
                     );
                 }
                 Action::Resume(id) => {

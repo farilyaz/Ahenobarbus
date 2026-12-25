@@ -313,6 +313,12 @@ fn jobs_make_room_while_you_use_the_mac() {
     lab.set("4 5 0 0 60 99999 100 0 1");
     wait_for("the newest to pause too", || lab.paused(2));
     wait_for("the last one too, as you are there", || lab.paused(1));
+    // Memory is only tight now, because both paused. Nothing hurries back.
+    lab.set("2 40 0 0 40 99999 10 0 1");
+    for _ in 0..30 {
+        assert!(lab.paused(1) || lab.paused(2), "both came back at once");
+        sleep(Duration::from_millis(100));
+    }
     lab.set("1 80 0 0 60 99999 10 0 400");
     wait_for("full speed once you left", || !lab.slowed(1) && !lab.slowed(2));
 }

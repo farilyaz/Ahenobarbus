@@ -368,7 +368,8 @@ pub struct Job {
     pub big: bool,
     /// Holds so much that holding it back helps before memory really runs out.
     pub huge: bool,
-    /// You are using the Mac, and memory is short. Then even the last one makes room.
+    /// You are using the Mac, and memory is short, or was when this one paused. Then even the
+    /// last one makes room.
     pub yields: bool,
     /// Belongs on the slower cores for now, whatever else is wrong: you are using the
     /// Mac, or it is hot.
@@ -420,8 +421,17 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     let danger = state.health == Health::Danger;
     // Yours come back first.
     // But one that paused a moment ago rests first. Stopping it only to start it frees nothing.
-    let rested = |j: &Job| !danger || j.paused_for >= Some(REST);
-    let fits = |j: &&Job| (oldest.is_none() && rested(j) && !j.yields) || (calm && j.room != Room::Short && turn(j));
+    // One that made room for you is why memory looks fine again within seconds, so that alone
+    // is no reason to bring it back. Each return may move gigabytes.
+    let rest = |j: &Job| match (j.yields, calm, danger) {
+        (true, true, _) => max_pause / 2,
+        (true, ..) => longest(j) / 2,
+        (_, _, true) => REST,
+        _ => Duration::ZERO,
+    };
+    let rested = |j: &Job| j.paused_for >= Some(rest(j));
+    let alone = |j: &Job| oldest.is_none() && (!j.yields || (!danger && j.room != Room::Short));
+    let fits = |j: &&Job| rested(j) && (alone(j) || (calm && j.room != Room::Short && turn(j)));
     if let Some(job) = paused().filter(fits).min_by_key(|j| (!j.local, j.id.start)) {
         return Action::Resume(job.id);
     }
@@ -640,6 +650,15 @@ mod tests {
         assert_eq!(decide(tight, &[job(2, None), long(450)], MAX), Action::Resume(id(1)));
         assert_eq!(decide(full(), &[job(1, Some(60))], MAX), Action::Resume(id(1)), "you left");
         assert_eq!(decide(calm(), &[you(job(1, Some(60)))], MAX), Action::Resume(id(1)));
+        // Memory looks fine because it paused. That is not the moment to bring it back.
+        let away = |secs| you(job(1, Some(secs)));
+        assert_eq!([3, 44].map(|s| decide(calm(), &[away(s)], MAX)), [Action::Wait; 2]);
+        assert_eq!([3, 44].map(|s| decide(tight, &[away(s)], MAX)), [Action::Wait; 2]);
+        assert_eq!(decide(tight, &[away(45)], MAX), Action::Resume(id(1)), "there is room, and nothing else runs");
+        assert_eq!(decide(tight, &[Job { room: Room::Short, ..away(60) }], MAX), Action::Wait, "no room for it yet");
+        assert_eq!(decide(tight, &[Job { long: true, ..away(200) }], MAX), Action::Wait, "long ones take longer turns");
+        assert_eq!(decide(tight, &[Job { long: true, ..away(225) }], MAX), Action::Resume(id(1)));
+        assert_eq!(decide(tight, &[job(1, Some(3))], MAX), Action::Resume(id(1)), "you left");
         let small = you(Job { huge: false, ..job(1, None) });
         assert_eq!(decide(full(), &[small], MAX), Action::Wait, "a small one frees nothing");
     }

@@ -24,6 +24,7 @@ pub struct Paused {
     pub local: bool,
     pub unattended: bool,
     pub by_hand: bool,
+    pub made_room: bool,
 }
 
 /// A job on the slower cores.
@@ -46,7 +47,8 @@ fn text(id: &Id) -> String {
 pub fn give(all: &[Paused], slowed: &[Slow]) -> io::Result<()> {
     let one = |p: &Paused| {
         json!({ "root": text(&p.root), "name": p.name, "members": p.members.iter().map(text).collect::<Vec<_>>(),
-            "seconds": p.since.as_secs(), "local": p.local, "unattended": p.unattended, "by_hand": p.by_hand })
+            "seconds": p.since.as_secs(), "local": p.local, "unattended": p.unattended, "by_hand": p.by_hand,
+            "made_room": p.made_room })
     };
     let slow = |s: &Slow| {
         json!({ "slowed": text(&s.root), "name": s.name, "members": s.members.iter().map(text).collect::<Vec<_>>(),
@@ -83,6 +85,7 @@ fn read(v: &Value) -> Option<Paused> {
         local: yes("local"),
         unattended: yes("unattended"),
         by_hand: yes("by_hand"),
+        made_room: yes("made_room"),
     })
 }
 
