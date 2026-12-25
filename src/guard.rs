@@ -73,7 +73,7 @@ const LATE: Duration = Duration::from_millis(20);
 /// This long is close to a hang.
 const FREEZE: Duration = Duration::from_secs(2);
 /// Late enough for you to notice while you type.
-const LAG: Duration = Duration::from_millis(200);
+const LAG: Duration = Duration::from_millis(100);
 /// Checks that a crisis has to last before you hear about it. Holding jobs back
 /// often ends it sooner.
 const CRISIS: u32 = 10;
@@ -360,9 +360,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
     let mut warm = policy::Warm::default();
     let mut settling: Option<(Id, Instant)> = None;
     // Since when it is hot while you use the Mac.
-    let mut hot_since: Option<Instant> = None;
     let mut overload = policy::Overload::new();
-    let mut lagged_at: Option<Instant> = None;
+    let mut lagged: Vec<Instant> = vec![];
     let mut storage_low = 0f32;
     let mut looked_at = Instant::now();
     let mut biggest_job: Option<(String, u64)> = None;
@@ -419,6 +418,15 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         if let Some(c) = churn.filter(|_| worse.is_some() || now.health == Health::Calm) {
             now = c;
         }
+        lagged.retain(|at| at.elapsed() < Duration::from_secs(10));
+        if late >= LAG && !testing {
+            lagged.push(Instant::now());
+        }
+        // Once is chance.
+        let lags = lagged.len() >= 2;
+        if !strict {
+            now = policy::slow_first(now, lags);
+        }
         if last_health != Some(now.why) {
             let line = format!("{} ({}% of memory free)", now.why, vitals.free_pct);
             // Only danger is worth keeping in the history.
@@ -457,9 +465,6 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         let since_look = looked_at.elapsed().as_secs_f32() / tick.as_secs_f32();
         looked_at = Instant::now();
         freezes.retain(|at| at.elapsed() < Duration::from_secs(30));
-        if late >= LAG && !testing {
-            lagged_at = Some(Instant::now());
-        }
         if late >= FREEZE && !testing {
             freezes.push(Instant::now());
         }
@@ -486,7 +491,6 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         } else {
             crisis = None;
             let there = now.health == Health::Danger && mac::untouched() < HERE;
-            let lags = lagged_at.is_some_and(|at| at.elapsed() < Duration::from_secs(10));
             let felt = lags || vitals.level >= 4 || vitals.free_pct <= o.pause_below;
             if overload.see(now, felt, there, since_look) {
                 let busy = apps.iter().map(|a| a.busy).sum::<usize>();
@@ -594,10 +598,6 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
         // Typing that shows up seconds later is what we are here to prevent.
         // Asked only when something is held back, or has to be.
         let here = (now.health == Health::Danger || !t.held.is_empty()) && mac::untouched() < HERE;
-        // The slower cores make little heat, but if a Mac stays hot, less has to run there too.
-        let hot = now.health == Health::Danger && now.cause == Cause::Heat && here;
-        hot_since = if hot { hot_since.or(Some(Instant::now())) } else { None };
-        let too_hot = hot_since.is_some_and(|at| at.elapsed() >= tick * 60);
         let you_wait = here && (now.health, now.cause) == (Health::Danger, Cause::Memory);
         // Closing one that is paused would not help much.
         biggest_job = work.iter().filter(|w| !t.held.contains_key(&w.id)).max_by_key(|w| w.mem).map(|w| (w.name.clone(), w.mem));
@@ -657,7 +657,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     yields: you_wait && !w.local,
                     huge: o.min_mb == 0 || w.mem >= (o.min_mb << 20).max(ram / 25),
                     behind,
-                    cool: slowed_for.is_some() && mac::has_cool_cores() && vitals.thermal < 3 && !too_hot,
+                    cool: mac::has_cool_cores() && vitals.thermal < 3,
                     over: fair.over(w.owner) && !w.local,
                     light: fair.light(w.owner) && !w.local && !cooling,
                     app: w.local && agents::app_name(&mac::path(w.id.pid)).is_some(),
@@ -885,11 +885,6 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched) -> i
                     }
                     say(&format!("paused {name}: {}", state.why));
                     let made_room = state.cause == Cause::Memory && list.iter().any(|j| j.id == id && j.huge);
-                    if too_hot && state.cause == Cause::Heat && mac::has_cool_cores() {
-                        // One at a time, to see whether that is enough.
-                        hot_since = Instant::now().checked_sub(tick * 45);
-                        list.iter_mut().filter(|j| j.slowed_for.is_some()).for_each(|j| j.cool = true);
-                    }
                     t.held.insert(
                         id,
                         Held {

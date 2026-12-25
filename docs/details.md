@@ -15,8 +15,8 @@ On a small Mac, macOS can report a memory "warning" while everything feels fine,
 | Still hot, with nothing left to hold back | Writes in the log which app uses the most CPU |
 | Less than 25% of memory is free | Slows the newest busy job, so that older ones can finish and free theirs |
 | 15% or less of memory is free | Pauses the newest job |
-| Swap grows by 768 MB in about 10 seconds | Pauses the newest job |
-| More than about 30 MB per second moves between memory and disk for several seconds, even if macOS says that memory is free | Pauses the newest big job, then looks again |
+| Swap grows by 768 MB in about 10 seconds | Slows the newest big job. Pauses it only if the Mac lags |
+| More than about 30 MB per second moves between memory and disk for several seconds, even if macOS says that memory is free | Slows the newest big job. Pauses it only if the Mac lags, which means it reacts more than 0.1 seconds late, twice in 10 seconds |
 | macOS reports critical memory pressure | Pauses the newest job |
 | More agents work at once than `--max-agents`, and CPU is over your cap | Slows the newest busy jobs |
 

@@ -61,6 +61,8 @@ pub const PAUSE_BELOW: i32 = 15;
 pub const LITTLE: u64 = 64 << 20;
 const CRITICAL: &str = "memory pressure is critical";
 const RUNNING_OUT: &str = "memory is running out";
+const KEEPS_SWAPPING: &str = "the Mac keeps moving memory to the disk";
+const SWAP_GROWS: &str = "swap is growing fast";
 
 pub fn assess(v: Vitals, swap_growth: u64, pause_below: i32) -> State {
     let s = |health, cause, why| State { health, cause, why };
@@ -69,7 +71,7 @@ pub fn assess(v: Vitals, swap_growth: u64, pause_below: i32) -> State {
     } else if v.free_pct <= pause_below {
         s(Health::Danger, Cause::Memory, RUNNING_OUT)
     } else if v.level >= 2 && swap_growth >= FAST_SWAP {
-        s(Health::Danger, Cause::Memory, "swap is growing fast")
+        s(Health::Danger, Cause::Memory, SWAP_GROWS)
     } else if v.disk_mb < SMALL_DISK && swap_growth >= 64 << 20 {
         s(Health::Danger, Cause::Memory, "the disk is almost too full for swap")
     } else if v.thermal >= 2 {
@@ -83,6 +85,13 @@ pub fn assess(v: Vitals, swap_growth: u64, pause_below: i32) -> State {
     } else {
         s(Health::Calm, Cause::Nothing, "fine")
     }
+}
+
+/// Pausing is the last resort. A busy disk alone only slows jobs, as long as there is memory
+/// left and nothing `lags`.
+pub fn slow_first(now: State, lags: bool) -> State {
+    let mild = now.health == Health::Danger && !lags && [KEEPS_SWAPPING, SWAP_GROWS].contains(&now.why);
+    State { health: if mild { Health::Strained } else { now.health }, ..now }
 }
 
 /// The only things worth interrupting a person for: the Mac is about to hang or
@@ -243,7 +252,7 @@ impl Swapping {
         self.speed += (mb_per_second.min(200) as f32 - self.speed) * 0.15;
         let s = |health, why| Some(State { health, cause: Cause::Memory, why });
         if self.speed > Self::HARD {
-            s(Health::Danger, "the Mac keeps moving memory to the disk")
+            s(Health::Danger, KEEPS_SWAPPING)
         } else if self.speed > Self::SOME {
             s(Health::Strained, "memory is getting tight")
         } else {
@@ -396,7 +405,7 @@ pub struct Job {
     /// Belongs on the slower cores for now, whatever else is wrong: you are using the
     /// Mac, or it is hot.
     pub behind: bool,
-    /// Runs where it makes very little heat, so pausing it would cool nothing.
+    /// The slower cores are enough against the heat, so it is not paused for that.
     pub cool: bool,
     /// Its agent uses more than a fair share of the CPU, so it gives way first.
     pub over: bool,
@@ -621,6 +630,19 @@ mod tests {
         assert_eq!(decide(state(Health::Danger, "swapping"), &jobs, MAX), Action::Pause(id(2)));
         assert_eq!(decide(state(Health::Danger, "swapping"), &[job(1, None), small(3)], MAX), Action::Wait);
         assert_eq!(decide(state(Health::Danger, CRITICAL), &jobs, MAX), Action::Pause(id(3)), "now everything counts");
+    }
+    #[test]
+    fn a_busy_disk_slows_jobs_and_pauses_none_until_the_mac_lags() {
+        let jobs = [job(1, None), job(2, None)];
+        for why in [KEEPS_SWAPPING, SWAP_GROWS] {
+            let busy = State { health: Health::Danger, cause: Cause::Memory, why };
+            assert_eq!(decide(slow_first(busy, false), &jobs, MAX), Action::Slow(id(2)));
+            assert_eq!(decide(slow_first(busy, false), &[job(1, None), slowed(2)], MAX), Action::Wait);
+            assert_eq!(decide(slow_first(busy, true), &jobs, MAX), Action::Pause(id(2)));
+        }
+        for state in [full(), v(1, 12, 0), v(1, 80, 2), calm()] {
+            assert_eq!(slow_first(state, false), state, "nothing else changes");
+        }
     }
     #[test]
     fn an_overload_is_mentioned_once_and_only_when_it_lasts() {

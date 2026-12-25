@@ -324,14 +324,18 @@ fn jobs_make_room_while_you_use_the_mac() {
 }
 
 #[test]
-fn constant_swapping_pauses_the_newest_job() {
+fn constant_swapping_slows_and_only_low_memory_pauses() {
     let mut lab = Lab::new("churn", 17);
     lab.guard(true);
     lab.set("2 35 7000 0 40 99999 0 80");
+    wait_for("the newest to slow", || lab.slowed(2));
+    sleep(Duration::from_secs(3));
+    assert!(!lab.paused(1) && !lab.paused(2), "a busy disk is no reason to stop anything");
+    lab.set("2 12 7000 0 40 99999 0 80");
     wait_for("the newest to pause", || lab.paused(2));
     assert!(!lab.paused(1), "one job always goes on");
     lab.set(CALM);
-    wait_for("job to resume", || !lab.paused(2));
+    wait_for("job to go on at full speed", || !lab.paused(2) && !lab.slowed(2));
 }
 
 #[test]
@@ -957,7 +961,7 @@ fn the_last_job_steps_aside_only_while_you_are_there() {
 }
 
 #[test]
-fn jobs_take_turns_when_the_mac_stays_hot_while_you_use_it() {
+fn jobs_only_pause_for_heat_when_it_is_critical() {
     let dir = fs::canonicalize(temp("hot-here")).unwrap();
     fs::write(dir.join("vitals"), "1 80 0 2 50 99999 20 0 2").unwrap();
     let me = std::process::id();
@@ -969,6 +973,17 @@ fn jobs_take_turns_when_the_mac_stays_hot_while_you_use_it() {
     c.env("AHENO_HOME", &dir).env("AHENO_TEST_AGENTS", &dir).env("AHENO_TEST_VITALS", dir.join("vitals"));
     c.env("AHENO_TICK_MS", "100").env("AHENO_TEST_NOTIFY", dir.join("notes")).env("AHENO_TEST_CPU", "50");
     let _guard = Kid(c.stdout(Stdio::null()).spawn().unwrap());
+    // Macs without slower cores have no other way.
+    if sh("sysctl -n hw.nperflevels").trim() == "2" {
+        wait_for("both to be slowed", || {
+            let log = fs::read_to_string(dir.join("history.log")).unwrap_or_default();
+            log.matches("slowed sleep").count() >= 2
+        });
+        // Much longer than a minute, in checks.
+        sleep(Duration::from_secs(8));
+        assert!(!state(314).starts_with('T') && !state(315).starts_with('T'), "slowing comes first");
+    }
+    fs::write(dir.join("vitals"), "1 80 0 3 50 99999 20 0 2").unwrap();
     wait_for("the newer one to rest", || state(315).starts_with('T'));
     sleep(Duration::from_secs(2));
     assert!(!state(314).starts_with('T'), "one always goes on");

@@ -21,7 +21,7 @@ Every agent starts its own builds, tests and scripts, and none of them knows abo
 - **Fair shares.** When several agents fill the Mac while you use it, it aims to keep 20% of the CPU free and divides the rest. The greedy one gives way, not the small one.
 - **Wait.** Heavy commands stand in line until there is room.
 - **Ease.** Long loads move to the cooler cores, one job at a time, before your Mac gets hot.
-- **Pause.** If memory runs out, or macOS keeps moving it to the disk, the newest agent jobs pause, and your own builds only after them. They continue where they stopped.
+- **Pause, only when it is urgent.** If memory really runs out, the newest agent jobs pause, and your own builds only after them. They continue where they stopped.
 
 Nothing is ever killed.
 
