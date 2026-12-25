@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.3
+
+In short: agents that ask now hear what is wrong and what aheno does about it. To get it: `aheno update`, or `brew upgrade aheno`.
 
 - `aheno check` tells agents what is wrong and how it is handled: which jobs are slowed or paused, for how long, why, and which of them they started themselves. Before, it listed every process of a job on its own line, without a reason. When memory is short it names the biggest apps
 - A command that waits for its turn uses about a third of the CPU time it did before. After five seconds it looks once a second instead of every 0.4 seconds, so it may start up to a second later

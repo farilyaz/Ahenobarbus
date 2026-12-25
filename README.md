@@ -58,7 +58,7 @@ handling: aheno slowed 2 jobs. They continue by themselves, so do not kill or re
   slowed for 12 s: cargo (pid 31019, started by you): the Mac is overheating
 ```
 
-"You" is the agent that asks, so it knows why its build is slow and does not start it again. The exit code is 0 to go ahead and 75 to wait, and `--json` gives the same to scripts. The `handling` part is new in 0.4.3.
+"You" is the agent that asks, so it knows why its build is slow and does not start it again. The exit code is 0 to go ahead and 75 to wait, and `--json` gives the same to scripts.
 
 `aheno setup` connects Claude Code and Codex, so their heavy commands take turns by themselves. It gives Gemini CLI and OpenCode short instructions.
 
