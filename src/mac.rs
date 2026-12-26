@@ -209,6 +209,11 @@ fn faked(field: usize) -> Option<Option<u64>> {
     Some(text.split_whitespace().nth(field).and_then(|n| n.parse().ok()))
 }
 
+/// In tests: how busy each job keeps the graphics chip.
+pub fn fake_graphics() -> Option<u64> {
+    faked(9).map(|n| n.unwrap_or(0))
+}
+
 /// Bytes moved between memory and the disk since the Mac started, both ways.
 pub fn swapped() -> u64 {
     const HOST_VM_INFO64: libc::c_int = 4;
@@ -362,6 +367,18 @@ fn usage(pid: i32) -> (u64, u64, u64) {
 /// Microseconds, on the same clock as the start of a process.
 pub fn now() -> u64 {
     SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_micros() as u64
+}
+
+/// Such as `2026-12-26T04:05:00`, from microseconds.
+pub fn utc(at: u64) -> String {
+    unsafe {
+        let at = (at / 1_000_000) as libc::time_t;
+        let mut tm = mem::zeroed();
+        libc::gmtime_r(&at, &mut tm);
+        let mut buf = [0 as libc::c_char; 32];
+        libc::strftime(buf.as_mut_ptr(), buf.len(), c"%Y-%m-%dT%H:%M:%S".as_ptr(), &tm);
+        text(&buf)
+    }
 }
 
 /// Local time, for the history file.

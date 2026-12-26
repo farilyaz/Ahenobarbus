@@ -433,7 +433,7 @@ fn look(gap: Duration, services: &jobs::Services) -> View {
     let table = agents::processes();
     // Other programs pause and slow things too. Only ours count as held back.
     let ours: HashSet<mac::Id> = keeper::touched().into_iter().collect();
-    let by_hand = byhand::read();
+    let (by_hand, resting) = (byhand::read(), crate::handover::slowed());
     let (cpu, nanos) = (mac::cpu_percent(ticks, mac::cpu_ticks()), start.elapsed().as_nanos().max(1) as u64);
     let whole = nanos * cores.len().max(1) as u64;
     let mut found: Vec<Row> = find(&table)
@@ -443,8 +443,8 @@ fn look(gap: Duration, services: &jobs::Services) -> View {
             let old = before.iter().find(|b| b.id == w.id).map_or(w.cpu_ns, |b| b.cpu_ns);
             let state = match table.get(&w.id.pid) {
                 Some(p) if p.stopped && by_hand.contains(&w.id) => State::Held,
-                Some(p) if p.stopped => State::Paused,
-                Some(p) if p.slowed && ours.contains(&w.id) => State::Slowed,
+                Some(p) if p.stopped && !resting.contains(&w.id.pid) => State::Paused,
+                Some(p) if (p.slowed || p.stopped) && ours.contains(&w.id) => State::Slowed,
                 _ => State::Working,
             };
             let cpu = w.cpu_ns.saturating_sub(old) as f32 * 100.0 / whole as f32;

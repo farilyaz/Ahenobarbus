@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Mac that runs jobs all night stays cool. Before, all jobs got full speed back as soon as macOS called the Mac cool, and made it warm again within a minute or two, over and over. Now they stay slowed for another minute, get their speed back one at a time, and wait for twice as long each time the heat returns soon, up to 16 minutes
+- Jobs on the graphics chip are cooled down too. Training a model there makes more heat than most work on the cores, and the slower cores change nothing about it. While the Mac is warm, such a job rests for a few of every eight seconds. A job that keeps the slower cores busy rests too if that is not enough
+- On a warm Mac the oldest job moves to the slower cores as well, not only on a hot one
+- The number of working Codex and Claude Code agents is right, and no longer jumps between idle and working. An agent that waits for its model uses almost no CPU, so it looked idle. Both write down on your Mac when they start and finish, and aheno looks for those marks. It keeps and shows nothing else from these files
 - Installing is faster: the installer and the program come from aheno.xyz, and from GitHub if that does not answer. One of GitHub's four download addresses did not answer on some connections, and curl waited ten seconds for it
 - `aheno update` no longer says "Done" when it got an older version. GitHub's link to the newest files can lag behind a new release, so it now asks for that version by its number, and checks what it got
 

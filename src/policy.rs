@@ -111,21 +111,90 @@ pub fn crisis(v: Vitals, swap_growth: u64, stalls: usize) -> Option<(Cause, &'st
     }
 }
 
-/// A Mac that was hot is only cool again when macOS says so. "Warm" is where it gets to
-/// because jobs are slowed. Full speed at that moment makes it hot again within seconds.
-#[derive(Default)]
-pub struct Cooling(Option<Instant>);
+/// Keeps a Mac cool that was warm. It gets cool because jobs are slowed, so full speed at that
+/// moment makes it warm again within a minute, all night long. They stay slowed for a while
+/// longer, and every time the heat comes back soon, for twice as long.
+pub struct Heat {
+    /// Which part of the time a job that heats on may work.
+    work: f32,
+    /// How long jobs stay slowed once it is cool, in checks of about a second.
+    hold: u32,
+    left: u32,
+    /// Neither back nor slower, to see what the last one that got its speed back does.
+    gap: u32,
+    /// Checks in a row, and since it was last hot.
+    warm: u32,
+    mild: u32,
+    /// Checks since jobs got their speed back.
+    free: u32,
+}
 
-impl Cooling {
-    /// True while slowed jobs should stay slowed. Some Macs are always warm, so not for good:
-    /// `max` after it was last hot is enough.
-    pub fn see(&mut self, thermal: u64, now: Instant, max: Duration) -> bool {
-        match thermal {
-            0 => self.0 = None,
-            1 => {}
-            _ => self.0 = Some(now),
+impl Heat {
+    const SHORT: u32 = 60;
+    const LONG: u32 = 960;
+    /// Between two jobs that get their speed back.
+    const GAP: u32 = 30;
+    /// Heat after this long is a new story.
+    const SOON: u32 = 900;
+    const LEAST: f32 = 0.25;
+
+    pub fn new() -> Self {
+        Self { work: 1.0, hold: Self::SHORT, left: 0, gap: 0, warm: 0, mild: 0, free: Self::SOON }
+    }
+    /// Once per second.
+    pub fn see(&mut self, thermal: u64) {
+        if thermal == 0 {
+            (self.warm, self.mild) = (0, 0);
+            self.gap = self.gap.saturating_sub(1);
+            if self.left == 0 {
+                self.free = self.free.saturating_add(1);
+                self.work = 1.0;
+                return;
+            }
+            self.left -= 1;
+            if self.left % 10 == 0 {
+                self.work = (self.work + 0.03).min(1.0);
+            }
+            return;
         }
-        self.0.is_some_and(|at| now.duration_since(at) < max)
+        if self.warm == 0 && self.left == 0 {
+            self.hold = if self.free < Self::SOON { (self.hold * 2).min(Self::LONG) } else { Self::SHORT };
+        }
+        (self.left, self.gap, self.free) = (self.hold, 0, 0);
+        // Heat follows slowly, so each step needs time to show.
+        if self.warm % 10 == 0 {
+            let (by, least) = if thermal >= 2 { (0.7, Self::LEAST) } else { (0.85, 0.4) };
+            self.work = (self.work * by).max(least.min(self.work));
+        }
+        self.warm += 1;
+        self.mild = if thermal >= 2 { 0 } else { self.mild + 1 };
+    }
+    /// Slowed jobs stay slowed. Some Macs are always warm, so not for good.
+    pub fn cooling(&self) -> bool {
+        self.gap > 0 || (self.left > 0 && self.mild < 600)
+    }
+    /// What to do on a Mac that is cool again.
+    pub fn state(&self) -> Option<State> {
+        let cause = if self.left > 0 { Cause::Load } else { Cause::Steady };
+        self.cooling().then_some(State { health: Health::Strained, cause, why: "staying cool" })
+    }
+    /// A job got its full speed back.
+    pub fn gave_back(&mut self) {
+        if self.left == 0 && self.free < Self::SOON {
+            self.gap = Self::GAP;
+        }
+    }
+    /// Which part of the time a job may work. The slower cores cool the others well already.
+    pub fn work(&self, graphics: bool) -> f32 {
+        match (self.cooling(), graphics) {
+            (false, _) => 1.0,
+            (true, true) => self.work,
+            (true, false) => (self.work * 2.0).clamp(0.5, 1.0),
+        }
+    }
+    /// Nothing more can be done about it.
+    pub fn at_its_limit(&self) -> bool {
+        self.work <= Self::LEAST
     }
 }
 
@@ -519,7 +588,8 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
                     && !j.restored
                     && j.slowed_for.is_none()
                     && j.paused_for.is_none()
-                    && (hot || load || Some(j.id) != keep)
+                    // On a Mac that is only warm the oldest helps too, or it never gets cool.
+                    && (hot || load || Some(j.id) != keep || (j.behind && state.cause == Cause::Heat))
                     && (j.over || state.cause != Cause::Fair)
                     && !j.light
                     && (j.huge || state.cause != Cause::Memory)
@@ -662,18 +732,70 @@ mod tests {
         assert!(!Overload::new().see(bad, true, true, 9999.0), "it slept");
     }
     #[test]
-    fn a_warm_mac_that_was_hot_is_still_cooling() {
-        let (start, s) = (Instant::now(), Duration::from_secs);
-        let mut c = Cooling::default();
-        let mut see = |thermal, at| c.see(thermal, start + s(at), s(600));
-        assert!(!see(1, 0), "it was never hot");
-        assert!(see(2, 10) && see(1, 80) && see(1, 600), "warm because jobs are slowed");
-        assert!(!see(0, 601) && !see(1, 610), "it was cool in between");
-        assert!(see(2, 700) && !see(1, 1300), "always warm is normal for this one");
-        // Slowed ones stay, also the oldest and after 90 seconds.
-        let slowed = |n| Job { slowed_for: Some(s(200)), behind: true, ..job(n, None) };
-        assert_eq!(decide(v(1, 80, 1), &[slowed(1), slowed(2)], MAX), Action::Wait);
+    fn a_mac_that_was_warm_stays_cool() {
+        let mut h = Heat::new();
+        let see = |h: &mut Heat, thermal, n| (0..n).for_each(|_| h.see(thermal));
+        see(&mut h, 0, 100);
+        assert_eq!((h.state(), h.work(true)), (None, 1.0), "nothing to do on a cool Mac");
+        see(&mut h, 1, 5);
+        assert!(h.cooling());
+        // Cool, because jobs are slowed.
+        see(&mut h, 0, 59);
+        let state = h.state().unwrap();
+        assert_eq!(state.cause, Cause::Load);
+        let slowed = |n| Job { slowed_for: Some(Duration::from_secs(200)), behind: true, ..job(n, None) };
+        assert_eq!(decide(state, &[slowed(1), slowed(2)], MAX), Action::Wait, "nobody gets faster yet");
+        assert_eq!(decide(state, &[slowed(1), job(2, None)], MAX), Action::Slow(id(2)), "a new one is slowed too");
+        see(&mut h, 0, 1);
+        assert_eq!(h.state(), None);
         assert_eq!(decide(calm(), &[slowed(1), slowed(2)], MAX), Action::Restore(id(1)));
+        h.gave_back();
+        let state = h.state().unwrap();
+        assert_eq!(decide(state, &[job(1, None), slowed(2)], MAX), Action::Wait, "one after the other");
+        see(&mut h, 0, 30);
+        assert_eq!(h.state(), None);
+        // The heat comes back at once, so next time they wait for longer.
+        for hold in [120, 240, 480, 960, 960] {
+            see(&mut h, 1, 5);
+            see(&mut h, 0, hold - 1);
+            assert!(h.cooling(), "{hold}");
+            see(&mut h, 0, 1);
+            assert!(!h.cooling(), "{hold}");
+        }
+        see(&mut h, 0, 900);
+        see(&mut h, 1, 5);
+        see(&mut h, 0, 60);
+        assert!(!h.cooling(), "a new story");
+    }
+    #[test]
+    fn a_warm_mac_slows_the_oldest_too() {
+        let cooling = |j: Job| Job { behind: true, ..j };
+        let warm = v(1, 80, 1);
+        assert_eq!(decide(warm, &[cooling(job(1, None)), cooling(slowed(2))], MAX), Action::Slow(id(1)));
+        assert_eq!(decide(warm, &[cooling(slowed(1)), cooling(slowed(2))], MAX), Action::Wait);
+        // Always warm is normal for some Macs.
+        let mut h = Heat::new();
+        (0..599).for_each(|_| h.see(1));
+        assert!(h.cooling());
+        (0..2).for_each(|_| h.see(1));
+        assert!(!h.cooling());
+        h.see(2);
+        assert!(h.cooling());
+    }
+    #[test]
+    fn what_heats_on_rests_in_between() {
+        let mut h = Heat::new();
+        h.see(1);
+        assert!(h.work(true) < 1.0 && h.work(false) == 1.0, "slower cores do not help the graphics chip");
+        (0..60).for_each(|_| h.see(2));
+        assert_eq!((h.work(true), h.work(false)), (0.25, 0.5));
+        assert!(h.at_its_limit());
+        h.see(1);
+        assert_eq!(h.work(true), 0.25, "only warm is no reason to work more");
+        (0..40).for_each(|_| h.see(0));
+        assert!(h.work(true) > 0.25 && h.work(true) < 0.5, "little by little");
+        (0..60).for_each(|_| h.see(0));
+        assert_eq!(h.work(true), 1.0);
     }
     #[test]
     fn low_storage_is_mentioned_once_per_step() {

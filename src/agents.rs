@@ -2,6 +2,7 @@
 use crate::{
     jobs::{self, Table},
     mac::{self, Id, Proc},
+    turns,
 };
 use std::{
     collections::HashMap,
@@ -15,8 +16,8 @@ pub struct Agent {
     pub id: Id,
     pub app: String,
     pub count: usize,
-    /// How many wrote something lately. Only known for Codex.
-    pub writing: Option<usize>,
+    /// How many are at work, if the agent says so itself. Others are judged by their CPU use.
+    pub working: Option<usize>,
     /// Memory and CPU time of the agent and everything it started.
     pub mem: u64,
     pub cpu_ns: u64,
@@ -102,17 +103,17 @@ fn host(p: &Proc, t: &Table) -> Option<String> {
     found
 }
 
-/// Codex keeps the file of every open conversation open. We count those files
-/// and look at when they changed, never at what is in them.
-fn conversations(pid: i32) -> (usize, usize) {
+/// Codex keeps the file of every open conversation open: how many there are, and how many of
+/// them are at work.
+fn conversations(id: Id) -> (usize, usize) {
     let files: Vec<String> =
-        mac::open_files(pid).into_iter().filter(|f| f.contains("/sessions/") && f.contains("rollout-")).collect();
-    let fresh = |f: &&String| {
-        let age =
-            std::fs::metadata(f).and_then(|m| m.modified()).map(|m| SystemTime::now().duration_since(m).unwrap_or_default());
-        age.is_ok_and(|a| a < Duration::from_secs(20))
+        mac::open_files(id.pid).into_iter().filter(|f| f.contains("/sessions/") && f.contains("rollout-")).collect();
+    // One that does not say: did it change lately?
+    let fresh = |f: &String| {
+        let changed = std::fs::metadata(f).and_then(|m| m.modified()).ok();
+        changed.is_some_and(|at| SystemTime::now().duration_since(at).unwrap_or_default() < Duration::from_secs(20))
     };
-    (files.len(), files.iter().filter(fresh).count())
+    (files.len(), files.iter().filter(|f| turns::codex(f, id.start).unwrap_or_else(|| fresh(f))).count())
 }
 
 pub fn find(t: &Table) -> Vec<Agent> {
@@ -123,19 +124,21 @@ pub fn find(t: &Table) -> Vec<Agent> {
         // An agent started by the same program is a helper of that one.
         .filter(|p| t.get(&p.ppid).is_none_or(|up| up.name != p.name))
         .filter_map(|p| {
-            let (mut count, mut writing) = (1, None);
+            let (mut count, mut working) = (1, None);
             if p.name == "codex" {
-                let (open, fresh) = conversations(p.id.pid);
-                let server = mac::args(p.id.pid).iter().any(|a| a == "app-server");
-                count = if server { open } else { open.max(1) };
-                writing = Some(fresh);
+                let (open, busy) = conversations(p.id);
+                // Without a window it may be a helper of the app that has no agent in it.
+                count = if p.tty { open.max(1) } else { open };
+                working = Some(busy);
+            } else if p.name == "claude" {
+                working = turns::claude(p.id).map(usize::from);
             }
             let all: Vec<&Proc> = jobs::tree(p.id.pid, &kids).iter().filter_map(|k| t.get(k)).collect();
             (count > 0).then(|| Agent {
                 id: p.id,
                 app: label(&p.name, host(p, t).as_deref()),
                 count,
-                writing,
+                working,
                 mem: all.iter().map(|k| k.mem).sum(),
                 cpu_ns: all.iter().map(|k| k.cpu_ns).sum(),
             })
@@ -151,9 +154,7 @@ pub fn apps(before: &HashMap<Id, u64>, now: &[Agent], nanos: u64) -> Vec<App> {
     for a in now {
         let old = before.get(&a.id).copied().unwrap_or(a.cpu_ns);
         let cpu = a.cpu_ns.saturating_sub(old) as f32 * 100.0 / nanos.max(1) as f32;
-        let active = cpu >= BUSY;
-        // A program that is working has at least one agent working.
-        let busy = if active { a.writing.map_or(a.count, |w| w.max(1)).min(a.count) } else { 0 };
+        let busy = a.working.unwrap_or(if cpu >= BUSY { a.count } else { 0 }).min(a.count);
         if !out.iter().any(|x| x.name == a.app) {
             out.push(App { name: a.app.clone(), ..App::default() });
         }
@@ -189,16 +190,16 @@ mod tests {
     }
     #[test]
     fn busy_agents_are_counted_per_app() {
-        let agent = |pid, app: &str, count, writing, cpu_ns| Agent {
+        let agent = |pid, app: &str, count, working, cpu_ns| Agent {
             id: Id { pid, start: 1 },
             app: app.into(),
             count,
-            writing,
+            working,
             mem: 100,
             cpu_ns,
         };
         let now =
-            [agent(1, "Claude app", 1, None, 500), agent(2, "Claude app", 1, None, 10), agent(3, "Codex app", 3, Some(2), 900)];
+            [agent(1, "Claude app", 1, None, 500), agent(2, "Claude app", 1, None, 10), agent(3, "Codex app", 3, Some(2), 0)];
         let before = now.iter().map(|a| (a.id, 0)).collect();
         let apps = apps(&before, &now, 1000);
         assert_eq!((apps[0].agents, apps[0].busy, apps[0].mem), (2, 1, 200));

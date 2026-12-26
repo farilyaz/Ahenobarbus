@@ -355,6 +355,10 @@ fn scene() -> Scene {
     let table = mac::processes();
     let kids = jobs::children(&table);
     let testing = env::var_os("AHENO_TEST_AGENTS").is_some();
+    // One that only rests for a few seconds still has its turn.
+    let resting = crate::handover::slowed();
+    let paused =
+        |tree: &[i32]| tree.iter().filter_map(|k| table.get(k)).any(|k| k.stopped) && !tree.iter().any(|k| resting.contains(k));
     let mut running = vec![];
     let mut counted = HashSet::new();
     for a in table.values().filter(|p| jobs::is_agent(p) && agents::in_scope(p)) {
@@ -368,7 +372,7 @@ fn scene() -> Scene {
                 if only_waits(p, &parts().collect::<Vec<_>>(), now()) {
                     continue;
                 }
-                let (cpu_ns, stopped) = (parts().map(|k| k.cpu_ns).sum(), parts().any(|k| k.stopped));
+                let (cpu_ns, stopped) = (parts().map(|k| k.cpu_ns).sum(), paused(&all));
                 let mem = parts().map(|k| k.mem).sum();
                 let coming = coming(p.id, mem);
                 running.push(Running { agent: a.id.pid, shell: p.id, name, cpu_ns, stopped, coming });
@@ -382,8 +386,7 @@ fn scene() -> Scene {
     let queued = table.values().filter(started).filter_map(|p| {
         // Without a child it is still waiting itself.
         let job = kids.get(&p.id.pid)?.iter().filter_map(|k| table.get(k)).min_by_key(|k| k.id.start)?;
-        let paused = jobs::tree(job.id.pid, &kids).iter().filter_map(|k| table.get(k)).any(|k| k.stopped);
-        (!paused).then(|| (job.name.clone(), job.id.start))
+        (!paused(&jobs::tree(job.id.pid, &kids))).then(|| (job.name.clone(), job.id.start))
     });
     let queued = queued.collect();
     let me = std::process::id() as i32;

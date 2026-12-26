@@ -54,7 +54,7 @@ pub fn default_slots() -> usize {
 /// Waits for the job, and explains a pause to whoever started it. To an agent a
 /// silent job looks stuck, and it might kill or restart it.
 fn wait(pid: i32) -> io::Result<ExitStatus> {
-    let mut paused = false;
+    let (mut paused, mut told) = (false, false);
     loop {
         // While paused we look for ourselves, as macOS does not reliably say when
         // a job continues.
@@ -66,7 +66,9 @@ fn wait(pid: i32) -> io::Result<ExitStatus> {
                     thread::sleep(Duration::from_millis(100));
                 } else {
                     paused = false;
-                    eprintln!("aheno: continuing");
+                    if told {
+                        eprintln!("aheno: continuing");
+                    }
                 }
             }
             n if n < 0 => match io::Error::last_os_error() {
@@ -75,6 +77,11 @@ fn wait(pid: i32) -> io::Result<ExitStatus> {
             },
             _ if libc::WIFSTOPPED(status) => {
                 paused = true;
+                // A rest of a few seconds, again and again, is nothing to tell.
+                told = !crate::handover::slowed().contains(&pid);
+                if !told {
+                    continue;
+                }
                 // The running guard holds this lock.
                 let who = if matches!(try_lock("guard"), Ok(None)) { "to protect this Mac" } else { "by another program" };
                 eprintln!("aheno: paused {who}. The job is safe and continues by itself. Do not kill or restart it.");

@@ -11,6 +11,7 @@ mod complete;
 mod connect;
 mod consent;
 mod fair;
+mod gpu;
 mod guard;
 mod handover;
 mod help;
@@ -25,6 +26,7 @@ mod policy;
 mod queue;
 mod setup;
 mod sizes;
+mod turns;
 mod ui;
 mod update;
 

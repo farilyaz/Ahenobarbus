@@ -70,6 +70,8 @@ const CRISIS: u32 = 10;
 /// A slowed job that got almost nothing done for this many checks goes back to
 /// full speed for a while. Other programs can fill the slower cores completely.
 const STARVED: u32 = 15;
+/// Checks from one rest to the next. Short enough that nothing takes a job for stuck.
+const TURN: u32 = 8;
 /// Percent of one core.
 const ALMOST_NOTHING: u64 = 4;
 
@@ -178,10 +180,56 @@ fn pause(work: &Work, keeper: &mut Keeper) -> io::Result<Vec<Id>> {
 }
 
 fn resume(held: &Held, keeper: &mut Keeper) -> io::Result<()> {
-    for id in &held.members {
+    wake(&held.members, keeper)
+}
+
+fn wake(members: &[Id], keeper: &mut Keeper) -> io::Result<()> {
+    for id in members {
         mac::signal(*id, libc::SIGCONT);
     }
-    held.members.iter().try_for_each(|id| keeper.free(*id))
+    members.iter().try_for_each(|id| keeper.free(*id))
+}
+
+/// Which jobs keep the Mac warm although they are slowed.
+#[derive(Default)]
+struct Heaters {
+    looked: Option<(Instant, HashMap<i32, u64>)>,
+    /// When it last used a lot, and whether that was the graphics chip.
+    jobs: HashMap<Id, (Instant, bool)>,
+}
+
+impl Heaters {
+    /// Percent of a core or of the graphics chip. Less makes no heat worth a rest.
+    const CPU: u64 = 25;
+    const GRAPHICS: u64 = 10;
+
+    /// Only on a warm Mac. `percents`: what each job uses of a core.
+    fn see(&mut self, work: &[Work], kids: &Kids, percents: &HashMap<Id, u64>, tick: Duration) {
+        self.jobs.retain(|_, (at, _)| at.elapsed() < tick * 60);
+        for (id, _) in percents.iter().filter(|(_, p)| **p >= Self::CPU) {
+            let graphics = self.jobs.get(id).is_some_and(|j| j.1);
+            self.jobs.insert(*id, (Instant::now(), graphics));
+        }
+        if self.looked.as_ref().is_some_and(|(at, _)| at.elapsed() < tick * 5) {
+            return;
+        }
+        let fake = mac::fake_graphics();
+        let now = if fake.is_some() { HashMap::new() } else { crate::gpu::times() };
+        if let Some((at, before)) = self.looked.as_ref().filter(|(at, _)| at.elapsed() < tick * 30) {
+            let time = at.elapsed().as_nanos().max(1) as u64;
+            for w in work.iter().filter(|w| !w.local) {
+                let used = |pid: &i32| now.get(pid).map_or(0, |t| t.saturating_sub(*before.get(pid).unwrap_or(t)));
+                let percent = jobs::tree(w.id.pid, kids).iter().map(used).sum::<u64>() * 100 / time;
+                if fake.unwrap_or(percent) >= Self::GRAPHICS {
+                    self.jobs.insert(w.id, (Instant::now(), true));
+                }
+            }
+        }
+        self.looked = Some((Instant::now(), now));
+    }
+    fn graphics(&self, id: &Id) -> bool {
+        self.jobs.get(id).is_some_and(|j| j.1)
+    }
 }
 
 /// The limit it has learned, for people.
@@ -262,6 +310,10 @@ pub fn run(o: Options) -> io::Result<()> {
     touched.held.values().for_each(|h| println!("still paused: {}", h.name));
     let mut updated = false;
     let result = watch(&o, tick, &mut keeper, &mut touched, &mut updated);
+    // The next guard decides for itself who rests.
+    for (_, members) in touched.rests.drain() {
+        let _ = wake(&members, &mut keeper);
+    }
     if updated {
         // Only comes back if that did not work.
         let e = start_again(&touched, &mut keeper);
@@ -389,7 +441,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
     // The oldest job moves only if moving the others was not enough.
     let mut others_moved = Instant::now();
     let mut told_stuck: Option<Instant> = None;
-    let mut cooling = policy::Cooling::default();
+    let (mut heat, mut heaters) = (policy::Heat::new(), Heaters::default());
+    let (began, mut rested) = (Instant::now(), Every::default());
     let mut late = Duration::ZERO;
     let mut strict = false;
     let mut last_health = None;
@@ -477,7 +530,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
         }
         // Before it gets warm, or while it is only that.
         let prevent = now.health == Health::Calm || (now.health == Health::Strained && now.cause == Cause::Heat);
-        let load = budget.state(!t.slowed.is_empty()).filter(|_| !strict && prevent);
+        let load = budget.state(!t.slowed.is_empty());
+        let stay = heat.state().filter(|_| now.health == Health::Calm);
+        let load = load.filter(|l| l.cause == Cause::Load).or(stay).or(load).filter(|_| !strict && prevent);
         let yours = share.filter(|_| !strict && now.health != Health::Danger);
         let evenly = even.filter(|_| !strict && now.health == Health::Calm);
         let state = if now.health == Health::Calm && crowded && over_cap {
@@ -505,7 +560,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
             apps = agents::apps(&agent_cpu, &found, agents_at.elapsed().as_nanos() as u64);
             agents_at = Instant::now();
             agent_cpu = found.iter().map(|a| (a.id, a.cpu_ns)).collect();
-            talks = found.iter().map(|a| (a.id, a.writing.unwrap_or(1).max(1))).collect();
+            talks = found.iter().map(|a| (a.id, a.working.unwrap_or(1).max(1))).collect();
             let busy = apps.iter().map(|a| a.busy).sum::<usize>();
             if warnings.alerts.too_many(busy, o.max_agents) {
                 crowded = true;
@@ -576,7 +631,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
             runs
         });
         // Reasons can change every second. A hot Mac stays hot while memory is the bigger problem.
-        let cooling = cooling.see(vitals.thermal, Instant::now(), tick * 600);
+        let cooling = heat.cooling();
         let behind = !strict && (share.is_some() || even.is_some() || cooling);
         // Typing that shows up seconds later is what we are here to prevent.
         // Asked only when something is held back, or has to be.
@@ -591,10 +646,11 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
         for w in &work {
             // Paused by another tool: not ours to manage, and not really running. Some tools
             // let a job run for a moment every few seconds. It is still theirs then.
-            if w.stopped && !t.held.contains_key(&w.id) && !recent.contains_key(&w.id) {
+            let stopped = w.stopped && !t.held.contains_key(&w.id) && !t.rests.contains_key(&w.id);
+            if stopped && !recent.contains_key(&w.id) {
                 theirs.insert(w.id, Instant::now());
             }
-            if theirs.contains_key(&w.id) || (w.stopped && !t.held.contains_key(&w.id)) {
+            if theirs.contains_key(&w.id) || stopped {
                 continue;
             }
             let used = cpu.get(&w.id).map_or(0, |before| w.cpu_ns.saturating_sub(*before));
@@ -609,7 +665,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
             if percent >= 25 && busiest.is_none_or(|(most, _)| percent > most) {
                 busiest = Some((percent, &w.name));
             }
-            let hungry = percent >= if strict { o.min_cpu / 2 } else { o.min_cpu };
+            let graphics = cooling && heaters.graphics(&w.id);
+            let hungry = graphics || percent >= if strict { o.min_cpu / 2 } else { o.min_cpu };
             let slowed_for = t.slowed.get(&w.id).map(|s| s.since.elapsed());
             if (w.mem >> 20 >= o.min_mb || hungry || slowed_for.is_some()) && !t.held.contains_key(&w.id) {
                 let grace = recent.get(&w.id).is_some_and(|at| at.elapsed() < GRACE);
@@ -621,16 +678,19 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
                     restored: restored.contains_key(&w.id),
                     slowed_for,
                     hungry,
-                    starved: t.slowed.get_mut(&w.id).is_some_and(|s| {
-                        let (since, before) = s.mark;
-                        // The first look only takes the CPU time.
-                        if before > 0 && since.elapsed() < tick * STARVED {
-                            return false;
-                        }
-                        s.mark = (Instant::now(), w.cpu_ns.max(1));
-                        before > 0
-                            && w.cpu_ns.saturating_sub(before) * 100 / (since.elapsed().as_nanos() as u64).max(1) < ALMOST_NOTHING
-                    }),
+                    // What works on the graphics chip needs little CPU.
+                    starved: !graphics
+                        && t.slowed.get_mut(&w.id).is_some_and(|s| {
+                            let (since, before) = s.mark;
+                            // The first look only takes the CPU time.
+                            if before > 0 && since.elapsed() < tick * STARVED {
+                                return false;
+                            }
+                            s.mark = (Instant::now(), w.cpu_ns.max(1));
+                            before > 0
+                                && w.cpu_ns.saturating_sub(before) * 100 / (since.elapsed().as_nanos() as u64).max(1)
+                                    < ALMOST_NOTHING
+                        }),
                     local: w.local,
                     unattended: w.unattended,
                     long: here && age(w.id.start) >= LONG,
@@ -674,6 +734,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
             let moved = mac::swapped();
             churn = swapping.state(mac::swap_speed(swapped, moved, since));
             swapped = moved;
+            heat.see(vitals.thermal);
             if budget.see(fast, vitals.thermal) {
                 let _ = std::fs::write(crate::home().join("budget"), format!("{}", budget.limit));
                 say(&format!("learned: long jobs may keep the fast cores {:.0}% busy on this Mac", budget.limit));
@@ -823,6 +884,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
                 }
                 Action::Restore(id) => {
                     let s = t.slowed.remove(&id).expect("came from this list");
+                    heat.gave_back();
                     let why = match list.iter().find(|j| j.id == id) {
                         Some(j) if j.starved => ". It got almost nothing done",
                         Some(j) if j.light => ". It uses very little",
@@ -850,6 +912,9 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
                         list.retain(|j| j.id != id);
                         steps += 1;
                         continue;
+                    }
+                    if let Some(members) = t.rests.remove(&id) {
+                        wake(&members, keeper)?;
                     }
                     let members = pause(w, keeper)?;
                     if members.is_empty() {
@@ -893,7 +958,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
                     let (since, before) = stuck.get_or_insert_with(|| (Instant::now(), cpu_times(&table)));
                     let long = since.elapsed() >= tick * SETTLE;
                     if state.cause == Cause::Heat {
-                        if long && !asked_help {
+                        if long && !asked_help && heat.at_its_limit() {
                             asked_help = true;
                             let app = busiest_app(&table, before).unwrap_or("Something else".into());
                             say(&format!("still hot, and nothing left to hold back. {app} uses the most CPU"));
@@ -912,6 +977,37 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
                     }
                 }
                 Action::Wait => (stuck, asked_help, steps) = (None, false, 0),
+            }
+        }
+        if heat.cooling() && o.enforce && !work.is_empty() {
+            heaters.see(&work, &kids, &percents, tick);
+        }
+        // All rest at the same time, so that the chip does too.
+        let now_in_turn = began.elapsed().as_secs_f32() / (tick * TURN).as_secs_f32() % 1.0;
+        let rests = |id: &Id| {
+            let heats = heaters.jobs.get(id).filter(|_| !strict && t.slowed.contains_key(id) && !t.held.contains_key(id));
+            heats.is_some_and(|(_, graphics)| now_in_turn >= heat.work(*graphics))
+        };
+        let (sleepy, awake): (Vec<_>, Vec<_>) = work.iter().partition(|w| rests(&w.id));
+        let over: Vec<Id> =
+            t.rests.keys().filter(|id| awake.iter().any(|w| w.id == **id) || !ours(id) || !alive(id)).copied().collect();
+        for id in over {
+            wake(&t.rests.remove(&id).expect("listed"), keeper)?;
+        }
+        for w in sleepy {
+            if t.rests.contains_key(&w.id) || theirs.contains_key(&w.id) || w.stopped {
+                continue;
+            }
+            if let Some(s) = t.slowed.get_mut(&w.id) {
+                s.why = "the Mac is warm, so it rests for a few seconds in between".into();
+            }
+            // Others see from this that it is not paused.
+            handover::publish(t, &mut published);
+            let members = pause(w, keeper)?;
+            t.rests.insert(w.id, members);
+            if rested.due(tick * 600) {
+                let what = if heaters.graphics(&w.id) { "the graphics chip" } else { "the CPU" };
+                say(&format!("cooling down: {} heats {what}, so it rests for a few seconds in between", w.name));
             }
         }
         handover::publish(t, &mut published);

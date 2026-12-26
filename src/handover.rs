@@ -47,6 +47,8 @@ pub struct Slowed {
 pub struct Touched {
     pub held: HashMap<Id, Held>,
     pub slowed: HashMap<Id, Slowed>,
+    /// Slowed ones that rest for a few seconds right now, with all that was stopped for it.
+    pub rests: HashMap<Id, Vec<Id>>,
 }
 
 fn file() -> PathBuf {
@@ -157,6 +159,11 @@ pub fn now() -> Vec<Now> {
         Some(Now { id, name: word("name"), paused: v["paused"].as_bool()?, why: word("why"), seconds })
     };
     all.as_array().into_iter().flatten().filter_map(one).collect()
+}
+
+/// Jobs that are slowed. If one of them is stopped, it only rests for a few seconds.
+pub fn slowed() -> HashSet<i32> {
+    now().iter().filter(|j| !j.paused).map(|j| j.id.pid).collect()
 }
 
 /// True if it was still there.

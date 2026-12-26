@@ -37,7 +37,7 @@ Every agent starts its own builds, tests and scripts, and none of them knows abo
 | --- | --- | --- |
 | **Full&nbsp;speed** | Your Mac is fine | Nothing. Jobs may use all of the CPU |
 | **Wait** | Enough heavy jobs are running | Claude Code's and Codex's next build or test waits for its turn |
-| **Slow&nbsp;down** | It gets hot, memory gets tight, or your apps need room | Agents' jobs move to the slower, cooler cores, usually the newest first |
+| **Slow&nbsp;down** | It gets hot, memory gets tight, or your apps need room | Agents' jobs move to the slower, cooler cores, usually the newest first. On a hot Mac, jobs that still heat it, such as training on the graphics chip, rest for a few seconds in between |
 | **Pause** | Urgent: memory is almost gone, for example | The newest jobs stop for a moment, then continue where they were |
 
 - **Nothing is ever killed.** Jobs get their full speed back when the trouble is over.

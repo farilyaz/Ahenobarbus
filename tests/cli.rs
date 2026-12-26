@@ -264,9 +264,9 @@ fn heat_slows_jobs_and_a_killed_guard_restores_them() {
         lab.guard(true);
         lab.set(WARM);
         wait_for("job to slow", || lab.slowed(2));
-        assert!(!lab.paused(1) && !lab.slowed(1), "the oldest job keeps full speed while it is only warm");
+        wait_for("the oldest to slow too, or it never gets cool", || lab.slowed(1));
         lab.set(HOT);
-        wait_for("the oldest to slow too", || lab.slowed(1));
+        sleep(Duration::from_millis(300));
         assert!(!lab.paused(1), "one job always goes on");
         if sig.is_empty() {
             lab.set(CALM);
@@ -274,6 +274,39 @@ fn heat_slows_jobs_and_a_killed_guard_restores_them() {
             lab.signal_guard(sig);
         }
         wait_for("full speed", || !lab.slowed(1) && !lab.slowed(2) && !lab.paused(2));
+    }
+}
+
+/// Slower cores do nothing about a job that works on the graphics chip.
+#[test]
+fn a_job_on_the_graphics_chip_rests_in_between_while_the_mac_is_hot() {
+    for (n, sig) in [(21, ""), (22, "KILL"), (23, "TERM")] {
+        let mut lab = Lab::new(&format!("graphics{n}"), n);
+        lab.guard(true);
+        lab.set("1 80 0 2 30 99999 10 0 999 60");
+        for _ in 0..3 {
+            wait_for("a rest", || lab.paused(1) && lab.paused(2));
+            wait_for("work", || !lab.paused(1) && !lab.paused(2));
+        }
+        assert!(lab.slowed(1) && lab.slowed(2));
+        // To others it is slowed, also in the middle of a rest.
+        wait_for("a rest", || lab.paused(2));
+        let held = fs::read_to_string(lab.dir.join("held")).unwrap();
+        assert!(held.contains("rests for a few seconds") && !held.contains("\"paused\":true"), "{held}");
+        if sig.is_empty() {
+            lab.set(CALM);
+            wait_for("full speed", || !lab.slowed(1) && !lab.slowed(2));
+        } else {
+            wait_for("a rest", || lab.paused(1));
+            lab.signal_guard(sig);
+            wait_for("full speed", || !lab.slowed(1) && !lab.slowed(2));
+        }
+        for _ in 0..20 {
+            assert!(!lab.paused(1) && !lab.paused(2), "it goes on for good");
+            sleep(Duration::from_millis(50));
+        }
+        let log = fs::read_to_string(lab.dir.join("history.log")).unwrap();
+        assert_eq!(log.matches("cooling down").count(), 1, "said once, not for every rest:\n{log}");
     }
 }
 
