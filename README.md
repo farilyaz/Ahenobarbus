@@ -98,7 +98,7 @@ aheno update       # get the newest version
 
 That is one run each, on one Mac. [All tests, and what is not proven](docs/tests.md)
 
-**What it cannot do:** slowed jobs take longer, and it cannot help when your browser or another app uses all the memory. It is still early, and we cannot promise that it prevents every crash. On Intel Macs, which have no slower cores, jobs pause when it gets hot. macOS only.
+**What it cannot do:** slowed jobs take longer, and it cannot help when your browser or another app uses all the memory. It is still early, and we cannot promise that it prevents every crash. On Intel Macs, which have no slower cores, busy jobs rest for a few seconds in between when it gets warm. macOS only.
 
 ## More
 

@@ -698,7 +698,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
                     yields: you_wait && !w.local,
                     huge: o.min_mb == 0 || w.mem >= (o.min_mb << 20).max(ram / 25),
                     behind,
-                    cool: mac::has_cool_cores() && vitals.thermal < 3,
+                    cool: vitals.thermal < 3,
                     over: fair.over(w.owner) && !w.local,
                     light: fair.light(w.owner) && !w.local && !cooling,
                     app: w.local && agents::app_name(&mac::path(w.id.pid)).is_some(),
@@ -986,7 +986,7 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
         let now_in_turn = began.elapsed().as_secs_f32() / (tick * TURN).as_secs_f32() % 1.0;
         let rests = |id: &Id| {
             let heats = heaters.jobs.get(id).filter(|_| !strict && t.slowed.contains_key(id) && !t.held.contains_key(id));
-            heats.is_some_and(|(_, graphics)| now_in_turn >= heat.work(*graphics))
+            heats.is_some_and(|(_, graphics)| now_in_turn >= heat.work(*graphics || !mac::has_cool_cores()))
         };
         let (sleepy, awake): (Vec<_>, Vec<_>) = work.iter().partition(|w| rests(&w.id));
         let over: Vec<Id> =

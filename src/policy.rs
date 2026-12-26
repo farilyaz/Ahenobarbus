@@ -482,7 +482,7 @@ pub struct Job {
     /// Belongs on the slower cores for now, whatever else is wrong: you are using the
     /// Mac, or it is hot.
     pub behind: bool,
-    /// The slower cores are enough against the heat, so it is not paused for that.
+    /// Slower cores and short rests are enough against the heat, so it is not paused for that.
     pub cool: bool,
     /// Its agent uses more than a fair share of the CPU, so it gives way first.
     pub over: bool,

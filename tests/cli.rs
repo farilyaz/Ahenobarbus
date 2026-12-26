@@ -956,7 +956,6 @@ fn nothing_speeds_up_until_a_hot_mac_is_cool_again() {
     let _greedy = agent(&dir, "greedy", &format!("{} & {} & {} & wait", work(2), work(3), work(4)));
     let _guard = guard_of(&dir, &["--agents-only", "--max-agents", "99"]);
     let log = || fs::read_to_string(dir.join("history.log")).unwrap_or_default();
-    // Not all four at once: without slower cores, some are paused instead.
     wait_for("jobs to be slowed", || log().matches("slowed yes").count() >= 2);
     sleep(Duration::from_millis(500));
     // Warm, because they are slowed.
@@ -1006,16 +1005,13 @@ fn jobs_only_pause_for_heat_when_it_is_critical() {
     c.env("AHENO_HOME", &dir).env("AHENO_TEST_AGENTS", &dir).env("AHENO_TEST_VITALS", dir.join("vitals"));
     c.env("AHENO_TICK_MS", "100").env("AHENO_TEST_NOTIFY", dir.join("notes")).env("AHENO_TEST_CPU", "50");
     let _guard = Kid(c.stdout(Stdio::null()).spawn().unwrap());
-    // Macs without slower cores have no other way.
-    if sh("sysctl -n hw.nperflevels").trim() == "2" {
-        wait_for("both to be slowed", || {
-            let log = fs::read_to_string(dir.join("history.log")).unwrap_or_default();
-            log.matches("slowed sleep").count() >= 2
-        });
-        // Much longer than a minute, in checks.
-        sleep(Duration::from_secs(8));
-        assert!(!state(314).starts_with('T') && !state(315).starts_with('T'), "slowing comes first");
-    }
+    wait_for("both to be slowed", || {
+        let log = fs::read_to_string(dir.join("history.log")).unwrap_or_default();
+        log.matches("slowed sleep").count() >= 2
+    });
+    // Much longer than a minute, in checks.
+    sleep(Duration::from_secs(8));
+    assert!(!state(314).starts_with('T') && !state(315).starts_with('T'), "slowing comes first");
     fs::write(dir.join("vitals"), "1 80 0 3 50 99999 20 0 2").unwrap();
     wait_for("the newer one to rest", || state(315).starts_with('T'));
     sleep(Duration::from_secs(2));
