@@ -277,6 +277,29 @@ fn heat_slows_jobs_and_a_killed_guard_restores_them() {
     }
 }
 
+/// The CPU makes room in memory for a big job, and that heat counts for nobody.
+#[test]
+fn the_biggest_job_rests_while_memory_heats_the_mac() {
+    let mut lab = Lab::new("squeeze", 24);
+    lab.guard(true);
+    // A cool Mac may do that as much as it likes.
+    lab.set("1 80 0 0 30 99999 10 0 999 0 2000");
+    for _ in 0..30 {
+        assert!(!lab.paused(1) && !lab.paused(2));
+        sleep(Duration::from_millis(30));
+    }
+    lab.set("1 80 0 1 30 99999 10 0 999 0 2000");
+    for _ in 0..2 {
+        wait_for("a rest", || lab.paused(1) || lab.paused(2));
+        wait_for("work", || !lab.paused(1) && !lab.paused(2));
+    }
+    let log = fs::read_to_string(lab.dir.join("history.log")).unwrap();
+    assert!(log.contains("making room in memory"), "{log}");
+    lab.set(CALM);
+    wait_for("full speed", || !lab.slowed(1) && !lab.slowed(2));
+    assert!(!lab.paused(1) && !lab.paused(2));
+}
+
 /// Slower cores do nothing about a job that works on the graphics chip.
 #[test]
 fn a_job_on_the_graphics_chip_rests_in_between_while_the_mac_is_hot() {

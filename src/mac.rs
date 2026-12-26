@@ -214,19 +214,30 @@ pub fn fake_graphics() -> Option<u64> {
     faked(9).map(|n| n.unwrap_or(0))
 }
 
-/// Bytes moved between memory and the disk since the Mac started, both ways.
-pub fn swapped() -> u64 {
+fn memory() -> Option<(libc::vm_statistics64, u64)> {
     const HOST_VM_INFO64: libc::c_int = 4;
     let mut s: libc::vm_statistics64 = unsafe { mem::zeroed() };
     let mut count = (mem::size_of_val(&s) / 4) as u32;
     let rc =
         unsafe { libc::host_statistics64(host(), HOST_VM_INFO64, (&mut s as *mut libc::vm_statistics64).cast(), &mut count) };
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(0) as u64;
-    if rc == 0 {
-        (s.swapins + s.swapouts) * page
-    } else {
-        0
-    }
+    (rc == 0).then_some((s, page))
+}
+
+/// Bytes moved between memory and the disk since the Mac started, both ways.
+pub fn swapped() -> u64 {
+    memory().map_or(0, |(s, page)| (s.swapins + s.swapouts) * page)
+}
+
+/// Bytes that macOS has compressed to make room, or unpacked again. The CPU does that work,
+/// and it counts for no program.
+pub fn squeezed() -> u64 {
+    memory().map_or(0, |(s, page)| (s.compressions + s.decompressions) * page)
+}
+
+/// In tests: MB per second of that.
+pub fn fake_squeezing() -> Option<u64> {
+    faked(10).map(|n| n.unwrap_or(0))
 }
 
 /// MB per second moved, from two readings. Tests write it into their file.

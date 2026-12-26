@@ -190,45 +190,66 @@ fn wake(members: &[Id], keeper: &mut Keeper) -> io::Result<()> {
     members.iter().try_for_each(|id| keeper.free(*id))
 }
 
+/// What a job heats. The slower cores only help with the first one.
+#[derive(Clone, Copy, PartialEq)]
+enum Heats {
+    Cpu,
+    Memory,
+    Graphics,
+}
+
+/// The last reading: when, graphics time per process, and bytes compressed.
+type Reading = (Instant, HashMap<i32, u64>, u64);
+
 /// Which jobs keep the Mac warm although they are slowed.
 #[derive(Default)]
 struct Heaters {
-    looked: Option<(Instant, HashMap<i32, u64>)>,
-    /// When it last used a lot, and whether that was the graphics chip.
-    jobs: HashMap<Id, (Instant, bool)>,
+    last: Option<Reading>,
+    /// When it last used a lot.
+    jobs: HashMap<Id, (Instant, Heats)>,
 }
 
 impl Heaters {
     /// Percent of a core or of the graphics chip. Less makes no heat worth a rest.
     const CPU: u64 = 25;
     const GRAPHICS: u64 = 10;
+    /// MB per second. Some is normal on a full Mac.
+    const MEMORY: u64 = 600;
 
     /// Only on a warm Mac. `percents`: what each job uses of a core.
-    fn see(&mut self, work: &[Work], kids: &Kids, percents: &HashMap<Id, u64>, tick: Duration) {
+    fn see(&mut self, work: &[Work], kids: &Kids, percents: &HashMap<Id, u64>, big: u64, tick: Duration) {
         self.jobs.retain(|_, (at, _)| at.elapsed() < tick * 60);
         for (id, _) in percents.iter().filter(|(_, p)| **p >= Self::CPU) {
-            let graphics = self.jobs.get(id).is_some_and(|j| j.1);
-            self.jobs.insert(*id, (Instant::now(), graphics));
+            self.jobs.entry(*id).or_insert((Instant::now(), Heats::Cpu));
         }
-        if self.looked.as_ref().is_some_and(|(at, _)| at.elapsed() < tick * 5) {
+        if self.last.as_ref().is_some_and(|(at, ..)| at.elapsed() < tick * 5) {
             return;
         }
-        let fake = mac::fake_graphics();
-        let now = if fake.is_some() { HashMap::new() } else { crate::gpu::times() };
-        if let Some((at, before)) = self.looked.as_ref().filter(|(at, _)| at.elapsed() < tick * 30) {
+        let (graphics, squeezing) = (mac::fake_graphics(), mac::fake_squeezing());
+        let now = if graphics.is_some() { HashMap::new() } else { crate::gpu::times() };
+        let squeezed = mac::squeezed();
+        if let Some((at, before, was)) = self.last.as_ref().filter(|(at, ..)| at.elapsed() < tick * 30) {
             let time = at.elapsed().as_nanos().max(1) as u64;
-            for w in work.iter().filter(|w| !w.local) {
+            let theirs = || work.iter().filter(|w| !w.local);
+            let squeezing = squeezing.unwrap_or(squeezed.saturating_sub(*was) * 1000 / time);
+            // macOS does not say for whom it does that. The biggest job needs the most room.
+            let biggest = theirs().filter(|w| w.mem >= big).max_by_key(|w| w.mem).filter(|_| squeezing >= Self::MEMORY);
+            if let Some(w) = biggest {
+                self.jobs.insert(w.id, (Instant::now(), Heats::Memory));
+            }
+            for w in theirs() {
                 let used = |pid: &i32| now.get(pid).map_or(0, |t| t.saturating_sub(*before.get(pid).unwrap_or(t)));
                 let percent = jobs::tree(w.id.pid, kids).iter().map(used).sum::<u64>() * 100 / time;
-                if fake.unwrap_or(percent) >= Self::GRAPHICS {
-                    self.jobs.insert(w.id, (Instant::now(), true));
+                if graphics.unwrap_or(percent) >= Self::GRAPHICS {
+                    self.jobs.insert(w.id, (Instant::now(), Heats::Graphics));
                 }
             }
         }
-        self.looked = Some((Instant::now(), now));
+        self.last = Some((Instant::now(), now, squeezed));
     }
-    fn graphics(&self, id: &Id) -> bool {
-        self.jobs.get(id).is_some_and(|j| j.1)
+    /// Something that slower cores change nothing about.
+    fn beyond(&self, id: &Id) -> bool {
+        self.jobs.get(id).is_some_and(|j| j.1 != Heats::Cpu)
     }
 }
 
@@ -665,8 +686,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
             if percent >= 25 && busiest.is_none_or(|(most, _)| percent > most) {
                 busiest = Some((percent, &w.name));
             }
-            let graphics = cooling && heaters.graphics(&w.id);
-            let hungry = graphics || percent >= if strict { o.min_cpu / 2 } else { o.min_cpu };
+            let beyond = cooling && heaters.beyond(&w.id);
+            let hungry = beyond || percent >= if strict { o.min_cpu / 2 } else { o.min_cpu };
             let slowed_for = t.slowed.get(&w.id).map(|s| s.since.elapsed());
             if (w.mem >> 20 >= o.min_mb || hungry || slowed_for.is_some()) && !t.held.contains_key(&w.id) {
                 let grace = recent.get(&w.id).is_some_and(|at| at.elapsed() < GRACE);
@@ -678,8 +699,8 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
                     restored: restored.contains_key(&w.id),
                     slowed_for,
                     hungry,
-                    // What works on the graphics chip needs little CPU.
-                    starved: !graphics
+                    // Such a job may need little CPU.
+                    starved: !beyond
                         && t.slowed.get_mut(&w.id).is_some_and(|s| {
                             let (since, before) = s.mark;
                             // The first look only takes the CPU time.
@@ -980,13 +1001,14 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
             }
         }
         if heat.cooling() && o.enforce && !work.is_empty() {
-            heaters.see(&work, &kids, &percents, tick);
+            let big = if o.min_mb == 0 { 0 } else { (o.min_mb << 20).max(ram / 25) };
+            heaters.see(&work, &kids, &percents, big, tick);
         }
         // All rest at the same time, so that the chip does too.
         let now_in_turn = began.elapsed().as_secs_f32() / (tick * TURN).as_secs_f32() % 1.0;
         let rests = |id: &Id| {
             let heats = heaters.jobs.get(id).filter(|_| !strict && t.slowed.contains_key(id) && !t.held.contains_key(id));
-            heats.is_some_and(|(_, graphics)| now_in_turn >= heat.work(*graphics || !mac::has_cool_cores()))
+            heats.is_some_and(|(_, what)| now_in_turn >= heat.work(*what != Heats::Cpu || !mac::has_cool_cores()))
         };
         let (sleepy, awake): (Vec<_>, Vec<_>) = work.iter().partition(|w| rests(&w.id));
         let over: Vec<Id> =
@@ -1006,8 +1028,12 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
             let members = pause(w, keeper)?;
             t.rests.insert(w.id, members);
             if rested.due(tick * 600) {
-                let what = if heaters.graphics(&w.id) { "the graphics chip" } else { "the CPU" };
-                say(&format!("cooling down: {} heats {what}, so it rests for a few seconds in between", w.name));
+                let what = match heaters.jobs.get(&w.id).map(|j| j.1) {
+                    Some(Heats::Graphics) => "works on the graphics chip",
+                    Some(Heats::Memory) => "keeps macOS busy making room in memory",
+                    _ => "uses a lot of CPU",
+                };
+                say(&format!("cooling down: {} {what}, so it rests for a few seconds in between", w.name));
             }
         }
         handover::publish(t, &mut published);
